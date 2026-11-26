@@ -592,7 +592,6 @@ function Import-CertPair {
     )
 
     if (-not (Test-Path $CertPath)) { throw "Certificate not found: $CertPath" }
-    if (-not (Test-Path $KeyPath))  { throw "Private key not found: $KeyPath" }
 
     $certPem = Get-Content -Raw $CertPath
     $certB64 = [regex]::Match($certPem, '(?s)-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----').Groups[1].Value
@@ -603,6 +602,9 @@ function Import-CertPair {
     $already = Get-ChildItem Cert:\LocalMachine\My |
                Where-Object { $_.Thumbprint -eq $leaf.Thumbprint -and $_.HasPrivateKey }
     if ($already) { return $already.Thumbprint }
+    # Only now: a pair already in the store needs no key file, and an install
+    # bound from -PfxPath or -CertThumbprint never had one written.
+    if (-not (Test-Path $KeyPath))  { throw "Private key not found: $KeyPath" }
 
     $keyPem = Get-Content -Raw $KeyPath
     $pkcs8 = [regex]::Match($keyPem, '(?s)-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----')

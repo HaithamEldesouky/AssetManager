@@ -11,7 +11,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta
 
-from server_checks.stage import (M, R, REG_SRC, SRC_ALL, SRC_TXN_ALL, STAGE,
+from server_checks.stage import (DS, SK, M, R, REG_SRC, SRC_ALL, SRC_TXN_ALL, STAGE,
                                  _admin, _blank_lookup, _caps, add_txn, bad,
                                  eq, fresh_db, head, log_rows, ok,
                                  read_server_cfg, skip, stored_form, txn,
@@ -238,12 +238,12 @@ def check_cancelled_is_excluded_everywhere():
     stale = add_txn(db, asset_number="S-1", team_member="Brian Dawson",
                     timestamp=(datetime.now() - timedelta(hours=30)).isoformat())
 
-    before = c.get("/stats").get_json()
+    before = c.get("/stats", headers=SK()).get_json()
     eq("pending before", before["pending"], 2)
     eq("confirmed before", before["confirmed"], 1)
     eq("out_now before", before["out_now"], 1)
     eq("the engineer's pending list before",
-       len(c.get("/pending/Brian Dawson").get_json()), 2)
+       len(c.get("/pending/Brian Dawson", headers=DS("Brian Dawson")).get_json()), 2)
 
     for tid in (pend, conf, stale):
         conn = sqlite3.connect(db)
@@ -252,13 +252,13 @@ def check_cancelled_is_excluded_everywhere():
         conn.commit()
         conn.close()
 
-    after = c.get("/stats").get_json()
+    after = c.get("/stats", headers=SK()).get_json()
     eq("total still counts every row", after["total"], 3)
     eq("Cancelled is not Pending", after["pending"], 0)
     eq("Cancelled is not Confirmed", after["confirmed"], 0)
     eq("Cancelled is not Out Now", after["out_now"], 0)
     eq("Cancelled never reaches a Notifier",
-       c.get("/pending/Brian Dawson").get_json(), [])
+       c.get("/pending/Brian Dawson", headers=DS("Brian Dawson")).get_json(), [])
 
     recent, held, oldest, _sig = M._gui_snapshot(20)
     eq("the Server GUI feed still shows all three", len(recent), 3)
@@ -300,14 +300,14 @@ def check_confirm_and_reject_only_move_a_pending_transaction():
 
     tid = add_txn(db, asset_number="A-1")
     eq("a pending Transaction is confirmed",
-       c.post("/confirm/%d" % tid).status_code, 200)
-    r = c.post("/confirm/%d" % tid)
+       c.post("/confirm/%d" % tid, headers=DS("Brian Dawson")).status_code, 200)
+    r = c.post("/confirm/%d" % tid, headers=DS("Brian Dawson"))
     eq("confirming it a second time is refused", r.status_code, 409)
     eq("and says why", r.get_json().get("code"), "not_pending")
 
     tid = add_txn(db, asset_number="A-2")
     c.post("/transactions/cancel", json={"id": tid, "reason": "never happened"})
-    r = c.post("/confirm/%d" % tid)
+    r = c.post("/confirm/%d" % tid, headers=DS("Brian Dawson"))
     eq("a Cancelled Transaction cannot be confirmed", r.status_code, 409)
     row = txn(db, tid)
     eq("and the row is untouched", row["confirmed"], 0)
@@ -319,17 +319,19 @@ def check_confirm_and_reject_only_move_a_pending_transaction():
 
     tid = add_txn(db, asset_number="A-3")
     c.post("/transactions/cancel", json={"id": tid, "reason": "never happened"})
-    r = c.post("/reject/%d" % tid, json={"reason": "not mine"})
+    r = c.post("/reject/%d" % tid, json={"reason": "not mine"},
+               headers=DS("Brian Dawson"))
     eq("a Cancelled Transaction cannot be rejected either", r.status_code, 409)
     eq("and the row is untouched", txn(db, tid)["rejected"], 0)
 
     tid = add_txn(db, asset_number="A-4")
-    c.post("/reject/%d" % tid, json={"reason": "not mine"})
-    r = c.post("/confirm/%d" % tid)
+    c.post("/reject/%d" % tid, json={"reason": "not mine"},
+               headers=DS("Brian Dawson"))
+    r = c.post("/confirm/%d" % tid, headers=DS("Brian Dawson"))
     eq("a Rejected Transaction cannot be confirmed", r.status_code, 409)
     eq("and the row is untouched", txn(db, tid)["confirmed"], 0)
     eq("a rejected row is not counted as Confirmed",
-       c.get("/stats").get_json()["confirmed"], 1)
+       c.get("/stats", headers=SK()).get_json()["confirmed"], 1)
 
 
 def check_a_cancelled_transaction_does_not_block_a_new_one():
@@ -346,9 +348,9 @@ def check_a_cancelled_transaction_does_not_block_a_new_one():
 
     body = {"asset_number": "DUP-1", "asset_type": "Laptop",
             "team_member": "Brian Dawson", "direction": "Out Store"}
-    r = c.post("/transactions", json=body)
+    r = c.post("/transactions", headers=SK(), json=body)
     eq("a first submission is accepted", r.status_code, 201)
-    r = c.post("/transactions", json=body)
+    r = c.post("/transactions", headers=SK(), json=body)
     eq("a second while the first is pending is refused", r.status_code, 409)
 
     conn = sqlite3.connect(db)
@@ -357,7 +359,7 @@ def check_a_cancelled_transaction_does_not_block_a_new_one():
     r = c.post("/transactions/cancel", json={"id": tid, "reason": "mis-scan"})
     eq("the pending one is cancelled", r.status_code, 200)
 
-    r = c.post("/transactions", json=body)
+    r = c.post("/transactions", headers=SK(), json=body)
     eq("a fresh submission for the same asset is now accepted",
        r.status_code, 201)
 
@@ -377,17 +379,17 @@ def check_the_list_endpoints_default_to_hiding_cancelled():
                    cancelled=1, cancel_reason="mis-scan",
                    cancelled_at=datetime.now().isoformat())
 
-    ids = [r["id"] for r in c.get("/export").get_json()]
+    ids = [r["id"] for r in c.get("/export", headers=SK()).get_json()]
     eq("/export omits Cancelled by default", ids, [live])
     for flag in ("1", "true", "yes"):
         ids = [r["id"] for r in
-               c.get("/export?include_cancelled=%s" % flag).get_json()]
+               c.get("/export?include_cancelled=%s" % flag, headers=SK()).get_json()]
         eq("/export?include_cancelled=%s includes it" % flag,
            sorted(ids), sorted([live, gone]))
-    ids = [r["id"] for r in c.get("/export?include_cancelled=0").get_json()]
+    ids = [r["id"] for r in c.get("/export?include_cancelled=0", headers=SK()).get_json()]
     eq("/export?include_cancelled=0 still omits it", ids, [live])
 
-    rows = c.get("/export?include_cancelled=1").get_json()
+    rows = c.get("/export?include_cancelled=1", headers=SK()).get_json()
     keys = set(rows[0].keys())
     for k in ("cancelled", "cancelled_at", "cancelled_by", "cancel_reason"):
         if k in keys:
@@ -395,14 +397,14 @@ def check_the_list_endpoints_default_to_hiding_cancelled():
         else:
             bad("/export does not expose %s" % k)
 
-    ids = [r["id"] for r in c.get("/transactions").get_json()]
+    ids = [r["id"] for r in c.get("/transactions", headers=SK()).get_json()]
     eq("/transactions omits Cancelled by default", ids, [live])
     ids = [r["id"] for r in
-           c.get("/transactions?member=Brian Dawson").get_json()]
+           c.get("/transactions?member=Brian Dawson", headers=SK()).get_json()]
     eq("and so does the per-member filter", ids, [live])
     ids = [r["id"] for r in
-           c.get("/transactions?member=Brian Dawson&include_cancelled=1")
-           .get_json()]
+           c.get("/transactions?member=Brian Dawson&include_cancelled=1",
+                 headers=SK()).get_json()]
     eq("both filters compose", sorted(ids), sorted([live, gone]))
 
 
@@ -757,7 +759,7 @@ def check_an_auto_approved_transaction_has_a_cancel_window():
     conn.close()
     write_server_cfg({"storekeeper_cancel_window_mins": 10})
 
-    r = c.post("/transactions", json={"team_member": "Brian Dawson",
+    r = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
                                       "direction": "Out Store",
                                       "asset_type": "Laptop",
                                       "asset_number": "AW-1"})
@@ -768,7 +770,7 @@ def check_an_auto_approved_transaction_has_a_cancel_window():
     eq("  and the row says that is how it came to be Confirmed",
        row["auto_approved"], 1)
 
-    r = c.post("/transactions", json={"team_member": "Carol Evans",
+    r = c.post("/transactions", headers=SK(), json={"team_member": "Carol Evans",
                                       "direction": "Out Store",
                                       "asset_type": "Laptop",
                                       "asset_number": "AW-2"})
@@ -949,13 +951,13 @@ def check_cancelling_a_confirmed_transaction_moves_out_now():
     back = add_txn(db, asset_number="ON-1", confirmed=1, direction="In Store",
                    timestamp=datetime.now().isoformat(),
                    confirmed_at=datetime.now().isoformat())
-    eq("the asset reads as returned", c.get("/stats").get_json()["out_now"], 0)
+    eq("the asset reads as returned", c.get("/stats", headers=SK()).get_json()["out_now"], 0)
 
     r = c.post("/transactions/cancel",
                json={"id": back, "reason": "it never came back",
                      "password": "admin"})
     eq("the return is cancelled", r.status_code, 200)
-    eq("the asset is held again", c.get("/stats").get_json()["out_now"], 1)
+    eq("the asset is held again", c.get("/stats", headers=SK()).get_json()["out_now"], 1)
     _recent, held, _oldest, _sig = M._gui_snapshot(20)
     eq("and the Server GUI agrees", [(h["team_member"], h["n"]) for h in held],
        [("Brian Dawson", 1)])
@@ -964,7 +966,7 @@ def check_cancelling_a_confirmed_transaction_moves_out_now():
                json={"id": out, "reason": "the whole pair was a mis-scan",
                      "password": "admin"})
     eq("the departure can then be cancelled too", r.status_code, 200)
-    eq("and nothing is held", c.get("/stats").get_json()["out_now"], 0)
+    eq("and nothing is held", c.get("/stats", headers=SK()).get_json()["out_now"], 0)
 
 
 def check_which_asset_a_transaction_is_about_is_worded_once():
@@ -1042,7 +1044,7 @@ def check_which_asset_a_transaction_is_about_is_worded_once():
     out(asset_number="AK-10", serial_number="SH-1",
         team_member="Carol Evans")
 
-    total = c.get("/stats").get_json()["out_now"]
+    total = c.get("/stats", headers=SK()).get_json()["out_now"]
     _recent, held, _oldest, _sig = M._gui_snapshot(20)
     eq("the tile and the per-Engineer rows count the same assets",
        total, sum(h["n"] for h in held))

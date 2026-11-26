@@ -364,8 +364,17 @@ def _loopback_get(path, ctx=None):
         return r.json() if r.ok else None
     import http.client
     import json
-    conn = http.client.HTTPSConnection("127.0.0.1", S.PORT, context=ctx,
-                                       timeout=2)
+    # Under IIS the site may answer one host name and nothing else, so the
+    # name goes out as SNI and as Host while the socket still goes to
+    # loopback (#342). Off IIS `site` is None and this is the request it
+    # always was.
+    site = S._iis_site_name(S.SSL_CERT_PATH)
+    conn = http.client.HTTPSConnection(site or "127.0.0.1", S.PORT,
+                                       context=ctx, timeout=2)
+    if site:
+        conn.sock = ctx.wrap_socket(
+            socket.create_connection(("127.0.0.1", S.PORT), 2),
+            server_hostname=site)
     try:
         conn.request("GET", path)
         resp = conn.getresponse()
@@ -490,6 +499,11 @@ def _track_unsaved(win, label, dirty, save):
                 # port was not a port. Left open on that answer, because a
                 # refusal that closes the window anyway has discarded exactly
                 # what the admin asked to keep.
+                return
+            if not win.winfo_exists():
+                # A save that closes its own window on success (Add an
+                # Engineer's does) has been through this close already, and
+                # that pass forgot the entry and destroyed the window (#306).
                 return
         forget()
         win.destroy()
@@ -726,7 +740,9 @@ def run_gui():
     # an operator to give to clients named a machine that is not this one.
     # Not `host` from server_config.json either - that is the bind address,
     # 0.0.0.0 by default, which is not a name anything can be reached by.
-    server_url  = f"{_proto}://{hostname}:{S.PORT}"
+    # Under IIS, the name the site answers to: on a port shared by host name
+    # the machine's own name reaches no site at all (#342).
+    server_url  = f"{_proto}://{S._iis_site_name(S.SSL_CERT_PATH) or hostname}:{S.PORT}"
 
     # The live display settings. Held in a dict rather than read from
     # _SERVER_CFG on every tick because that is loaded once at import: the
@@ -2345,8 +2361,13 @@ def run_gui():
             _tray_icon[0].icon = S._make_server_tray_icon(online)
 
     def refresh_stats():
-        # This call is also the liveness probe, which is why it stays HTTP over
-        # the pinned certificate rather than becoming another DB read.
+        # Two answers per tick, from two places (#344). Whether the server is
+        # up is asked of its port, over HTTP, because that is the question:
+        # GET /health, an open door. The four counts are read off the
+        # database through _stats_counts, the function GET /stats answers
+        # with - that route needs a Storekeeper Session since #303, and this
+        # probe carries no credential and must not, so asking it for the
+        # counts got a 401 every tick and a healthy server read NOT RESPONDING.
         ok, payload = False, {}
         try:
             import ssl as _ssl
@@ -2381,9 +2402,9 @@ def run_gui():
                 # What this probe asks is whether the port is
                 # answering, not whether the server on it is who it
                 # says. It is loopback to 127.0.0.1, the request is
-                # GET /stats, which carries no credential and needs
-                # none, and what comes back is four integers on a
-                # window on this same machine. That is not rule 1
+                # GET /health, which carries no credential and needs
+                # none, and what comes back is read only for whether it
+                # came back. That is not rule 1
                 # turned off: rule 1 is a *client* deciding whether
                 # to trust a server, and this is a server asking what
                 # its own port is doing - the distinction
@@ -2394,11 +2415,16 @@ def run_gui():
                 ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
                 ctx.check_hostname = False
                 ctx.verify_mode = _ssl.CERT_NONE
-            body = _loopback_get("/stats", ctx)
-            if body is not None:
-                ok, payload = True, body
+            ok = _loopback_get("/health", ctx) is not None
         except Exception:
             pass
+        if ok:
+            # A database that cannot be read leaves the tiles at "-" and the
+            # banner at RUNNING: the port answered, which is what it reports.
+            try:
+                payload = S._stats_counts()
+            except Exception:
+                payload = {}
         set_health(ok)
         for k, lbl in stat_labels.items():
             lbl.config(text=str(payload.get(k, "—")) if ok else "—")

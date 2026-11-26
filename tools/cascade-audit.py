@@ -471,8 +471,10 @@ def _door_of(fn):
 
 def _column(cred, optional):
     """What the table's Credential cell has to read for that declaration."""
-    if cred in ("open", "admin", "own"):
+    if cred in ("open", "admin", "own", "mobile_signin", "mobile"):
         return cred
+    if cred in ("desktop", "storekeeper"):
+        return ("open · " if optional else "") + cred
     return ("open · admin · " if optional else "admin · ") + _labels[cred]
 
 
@@ -539,7 +541,8 @@ entries = sorted(f for f in os.listdir(os.path.join(R, "tools"))
                  if os.path.isfile(os.path.join(R, "tools", f)))
 scripts = [f for f in entries if f.endswith(".ps1")]
 print("        %d file(s): %s" % (len(entries), ", ".join(entries)))
-numbers = {6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve"}
+numbers = {6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve",
+           13: "thirteen", 14: "fourteen", 15: "fifteen"}
 mcount = re.search(r"All (\w+) \*\*PowerShell\*\* scripts", CM)
 if mcount:
     if numbers.get(len(scripts)) == mcount.group(1):
@@ -2013,7 +2016,7 @@ _EVENT_SOURCES = ("server.py", "server_gui.py", "gui_log.py",
                   "register_engineers.py", "server_mail.py",
                   "server_sync.py", "server_clients.py",
                   "server_log.py", "server_archive.py",
-                  "server_lookup.py",
+                  "server_lookup.py", "server_mobile.py",
                   "common.py", "storekeeper_app.py", "storekeeper_bulk.py",
                   "storekeeper_propose.py",
                   "notifier_app.py", "notifier_remote.py")

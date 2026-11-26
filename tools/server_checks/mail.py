@@ -14,7 +14,7 @@ import threading
 import time
 
 from server_checks.stage import console_door
-from server_checks.stage import (M, SRC_MAIL_ALL, SRC_MAIL_LOG_ALL,
+from server_checks.stage import (DS, M, SRC_MAIL_ALL, SRC_MAIL_LOG_ALL,
                                  _blank_lookup, _caps, _stub_lookup, bad, eq,
                                  fresh_db, head, ok, read_server_cfg,
                                  write_server_cfg)
@@ -123,13 +123,15 @@ def check_a_send_can_never_break_what_triggered_it():
                (status, payload.get("status")), (201, "created"))
             tid = payload.get("id")
             c = M.app.test_client()
-            eq("  still confirmed", c.post("/confirm/%d" % tid).status_code, 200)
+            eq("  still confirmed", c.post("/confirm/%d" % tid,
+                       headers=DS("Brian Dawson")).status_code, 200)
             payload2, _st = M._create_transaction(
                 {"asset_number": "B-%s" % mode, "team_member": "Brian Dawson",
                  "direction": "Out Store"})
             eq("  still rejected",
                c.post("/reject/%d" % payload2["id"],
-                      json={"reason": "not mine"}).status_code, 200)
+                      json={"reason": "not mine"},
+                      headers=DS("Brian Dawson")).status_code, 200)
 
         # The worker's own answer is a log line, which is the only place
         # anybody will look for it. Given time to land: it is a thread, and the
@@ -363,7 +365,8 @@ def check_the_mail_password_is_never_written_where_it_can_be_read():
     _V().visit(tree)
     # `bind` is where the path arrives, not a reader of the file: #224
     # moved these three into `server_mail.py` and `SMTP_SECRET_PATH` is
-    # one of the eight names `server.py` hands over, so the assignment
+    # one of the six names `server.py` hands over (eight before #319), so
+    # the assignment
     # inside that signature is a mention and not a touch. Subtracted by
     # name rather than widened into the wanted set, which would stop this
     # answering the question it asks.
@@ -532,7 +535,7 @@ def check_the_mail_settings_are_reachable_over_the_delegated_channel():
         r = c.post("/admin/notify_rules", base_url=HTTPS,
                    json={"password": "setpw",
                          "rules": [{"event": "update.failed",
-                                    "to": "it@example.com, team@example.com",
+                                    "to": "it@example.com, sd@example.com",
                                     "level": "error"},
                                    {"event": "", "to": "", "level": "info"}]})
         eq("the rules are written, the blank row dropped rather than refused",
@@ -540,7 +543,7 @@ def check_the_mail_settings_are_reachable_over_the_delegated_channel():
         eq("  and take effect with no restart, being read from the file on "
            "every entry",
            [(x["event"], x["to"], x["level"]) for x in M._notify_rules()],
-           [("update.failed", ["it@example.com", "team@example.com"], "error")])
+           [("update.failed", ["it@example.com", "sd@example.com"], "error")])
 
         # The round trip: what the GET answers, sent straight back.
         got = c.get("/admin/notify_rules", base_url=HTTPS,
@@ -552,7 +555,7 @@ def check_the_mail_settings_are_reachable_over_the_delegated_channel():
                    json={"password": "setpw", "rules": got["rules"]})
         eq("and a list of recipients sent back is still a list of recipients",
            [x["to"] for x in M._notify_rules()],
-           [["it@example.com", "team@example.com"]])
+           [["it@example.com", "sd@example.com"]])
 
         r = c.post("/admin/notify_rules", base_url=HTTPS,
                    json={"password": "setpw",
@@ -914,17 +917,131 @@ def check_a_notification_can_never_break_the_entry_behind_it():
            (status, payload.get("status")), (201, "created"))
         c = M.app.test_client()
         eq("  still confirmed",
-           c.post("/confirm/%d" % payload["id"]).status_code, 200)
+           c.post("/confirm/%d" % payload["id"],
+                  headers=DS("Brian Dawson")).status_code, 200)
         _notify_reset()
         p2, _st = M._create_transaction(
             {"asset_number": "1001", "team_member": "Brian Dawson",
              "direction": "In Store"})
         eq("  still rejected",
            c.post("/reject/%d" % p2["id"],
-                  json={"reason": "not mine"}).status_code, 200)
+                  json={"reason": "not mine"},
+                  headers=DS("Brian Dawson")).status_code, 200)
     finally:
         M.server_mail._send_mail = real
     _notify_reset()
     fresh_db()
     _blank_lookup()
     del db
+
+
+def check_mail_settings_refuse_what_is_not_an_address():
+    """"Sends as" and a rule's recipients are addresses; Clear says so (#315).
+
+    Before #315 the one writer behind each pair of doors took
+    `not-an-address` as the sender and `nobody` as a recipient, and a Clear
+    with nothing stored answered that the stored password was removed. Both
+    doors are driven - the writer the console's windows call, and the route
+    the Remote Admin Mail panel posts to - each with a refusal and with an
+    address that saves, so a check that refused everything fails here too.
+    """
+    head("mail settings refuse what is not an address (#315)")
+    fresh_db()
+    _blank_lookup()
+    _caps(server_settings="setpw", manage_records="mrpw")
+    c = M.app.test_client()
+    HTTPS = "https://localhost"
+    try:
+        write_server_cfg({"host": "0.0.0.0", "port": 8081})
+        M._smtp_secret_set("")
+
+        # -- "Sends as", at the console's writer and at POST /admin/mail --
+        code, err = M._save_mail_settings("relay.local", 25, "not-an-address",
+                                          "", False)
+        eq("the console's writer refuses a sender that is not an address",
+           (code, "not-an-address" in err), ("bad_address", True))
+        eq("  and writes nothing", M._smtp_cfg()["from"], "")
+        r = c.post("/admin/mail", base_url=HTTPS,
+                   json={"password": "setpw", "host": "relay.local",
+                         "port": 25, "from": "not-an-address"})
+        eq("POST /admin/mail refuses it 400 bad_address, naming it",
+           (r.status_code, r.get_json().get("code"),
+            "not-an-address" in r.get_json().get("error", "")),
+           (400, "bad_address", True))
+        eq("  and writes nothing", M._smtp_cfg()["from"], "")
+        for bad_one in ("a@b@c", "with space@example.com", "@example.com",
+                        "assets@"):
+            eq("  %r is refused too" % bad_one,
+               M._save_mail_settings("relay.local", 25, bad_one, "",
+                                     False)[0], "bad_address")
+        eq("a sender that is an address saves at the console",
+           M._save_mail_settings("relay.local", 25, "assets@example.com", "",
+                                 False), ("", ""))
+        r = c.post("/admin/mail", base_url=HTTPS,
+                   json={"password": "setpw", "host": "relay.local",
+                         "port": 25, "from": "store@example.com"})
+        eq("  and over the wire", (r.status_code, M._smtp_cfg()["from"]),
+           (200, "store@example.com"))
+
+        # -- a rule's recipients, at both doors --
+        code, err, kept = M._save_notify_rules(
+            [{"event": "update.failed", "to": "nobody", "level": "info"}],
+            "Admin (Server GUI)")
+        eq("the console's writer refuses a recipient that is not an address",
+           (code, "nobody" in err), ("bad_address", True))
+        eq("  and writes no rule", M._notify_rules(), [])
+        r = c.post("/admin/notify_rules", base_url=HTTPS,
+                   json={"password": "setpw",
+                         "rules": [{"event": "update.failed",
+                                    "to": "it@example.com, nobody",
+                                    "level": "info"}]})
+        eq("POST /admin/notify_rules refuses it 400 bad_address, naming it",
+           (r.status_code, r.get_json().get("code"),
+            "nobody" in r.get_json().get("error", "")),
+           (400, "bad_address", True))
+        eq("  and writes no rule", M._notify_rules(), [])
+        r = c.post("/admin/notify_rules", base_url=HTTPS,
+                   json={"password": "setpw",
+                         "rules": [{"event": "update.failed",
+                                    "to": "it@example.com; sd@example.com",
+                                    "level": "info"}]})
+        eq("recipients that are addresses save",
+           (r.status_code, [x["to"] for x in M._notify_rules()]),
+           (200, [["it@example.com", "sd@example.com"]]))
+
+        # -- Clear with nothing stored --
+        def rows():
+            conn = sqlite3.connect(M.DB_PATH)
+            got = conn.execute("SELECT event, detail FROM system_log"
+                               " WHERE event != 'remote.action'").fetchall()
+            conn.close()
+            return got
+
+        before = rows()
+        code, note = M._save_mail_settings("relay.local", 25,
+                                           "assets@example.com", "", False,
+                                           password="")
+        eq("Clear with nothing stored says there was nothing to clear",
+           (code, "no stored password to clear" in note, "removed" in note),
+           ("", True, False))
+        r = c.post("/admin/mail", base_url=HTTPS,
+                   json={"password": "setpw", "host": "relay.local",
+                         "port": 25, "from": "assets@example.com",
+                         "smtp_password": ""})
+        got = r.get_json()
+        eq("  and so does POST /admin/mail, in the answer's message",
+           (r.status_code, "no stored password to clear" in got.get("message", ""),
+            got.get("password_stored")), (200, True, False))
+        eq("  and neither writes a System Log entry", rows(), before)
+        if M.HAS_DPAPI:
+            M._smtp_secret_set("relay-secret")
+            r = c.post("/admin/mail", base_url=HTTPS,
+                       json={"password": "setpw", "host": "relay.local",
+                             "port": 25, "from": "assets@example.com",
+                             "smtp_password": ""})
+            eq("a Clear with one stored removes it and carries no message",
+               (r.status_code, "message" in r.get_json(),
+                M._smtp_secret_stored()), (200, False, False))
+    finally:
+        M._smtp_secret_set("")
+        M._save_server_cfg(notify_rules=[])

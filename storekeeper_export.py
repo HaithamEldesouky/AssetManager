@@ -45,7 +45,7 @@ from tkinter import ttk, messagebox, filedialog
 from datetime import datetime, date
 
 import ui_kit
-from common import api, TEAM_MEMBERS
+from common import api, held_for_session, TEAM_MEMBERS
 # The faces rather than the colours. A theme switch never moves a face - which
 # is why ``ui_kit.Theme`` seeds this one name once and never rebinds it - so it
 # is an ordinary import here rather than something ``_bind_palette`` below has
@@ -90,8 +90,11 @@ def _bind_palette():
 # ─── Date Range Export Dialog ─────────────────────────────────────────────────
 
 class ExportDialog:
-    def __init__(self, root, server_url, members=None):
+    def __init__(self, root, server_url, members=None, headers=None):
         self.server_url = server_url
+        # The Storekeeper Session header (ADR-0027), handed in rather than
+        # reached for: this module reaches back for the palette alone.
+        self._headers = headers or {}
         # The engineers this installation has been told about, not the
         # baked-in four. TEAM_MEMBERS is the fallback for a client that has
         # not reached the server (rule 2's shape, and what every other list in
@@ -199,6 +202,12 @@ class ExportDialog:
         if to_str and to_dt is None:
             self.err_lbl.config(text="Invalid 'To' date. Use dd/mm/yyyy")
             return
+        # Refused before the query: a backwards range matches nothing, and
+        # "No records match" would not say which of the two dates was wrong.
+        if from_dt and to_dt and from_dt > to_dt:
+            self.err_lbl.config(
+                text="From is after To - the range is backwards.")
+            return
 
         # Extend to_dt to end of day
         if to_dt:
@@ -213,7 +222,16 @@ class ExportDialog:
             return
 
         try:
-            r = api("get", f"{self.server_url}/export")
+            r = api("get", f"{self.server_url}/export",
+                    headers=self._headers)
+            if held_for_session(r):
+                # The app's own refresh has asked for the Admin by now, and
+                # asking again from a window that is not the app's is not this
+                # one's to do (ADR-0027).
+                self.err_lbl.config(
+                    text="Admin required: this Storekeeper has no session "
+                         "with the server.")
+                return
             if not r.ok:
                 self.err_lbl.config(text="Server error.")
                 return

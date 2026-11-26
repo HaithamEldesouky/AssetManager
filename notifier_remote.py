@@ -135,9 +135,11 @@ def probe_remote_admin(server_url, password):
 
     The answers separate cleanly. A password that opens the door gets 400 for
     the body it sent; one that does not gets 401 `bad_password` before the
-    body is reached; and over plain `http://` every one of them is 403
-    `insecure` before the password is examined, which is R1's refusal and is
-    why this window offers nothing there.
+    body is reached; and over plain `http://` a capability password is 403
+    `insecure` before it is examined, which is R1's refusal and is why this
+    window offers nothing there for one. The admin password is the exception:
+    the Engineers door takes it over plain HTTP (ADR-0015), so the probe reports
+    Manage Users for it there.
 
     The Engineers door is `POST /members/rename` with no id (#171), chosen
     over the other two `/members` routes for exactly that property: it
@@ -239,8 +241,8 @@ class RemoteAdminWindow:
     the same rule OwnPasswordWindow is held to, one window over.
 
     **It is not a second Server GUI.** No Mail Settings, no Lookup Sheet, and
-    no admin password change: the admin password is never typed into a client
-    (rule 7), so the one door it would open is the one door this window does
+    no admin password change: that is the Server GUI's alone (rule 7), so the
+    one door it would open is the one door this window does
     not have. Manage Users **is** here since #171, behind the Server Settings
     capability and nothing less, and what that delegates is written on the
     panel rather than left to be discovered - whoever holds that password can
@@ -333,8 +335,7 @@ class RemoteAdminWindow:
                   "what the password you type opens.\n\n"
                   "HTTPS only - over a plain http:// server URL the server "
                   "refuses a capability password before it is even examined, "
-                  "and nothing here is offered. The admin password is never "
-                  "typed into a client."),
+                  "and nothing here is offered."),
             bg=BG, fg=SUBTEXT, font=font("body"), wraplength=520,
             justify="left"), 40).pack(anchor="w", padx=20, pady=(12, 0))
 
@@ -518,6 +519,12 @@ class RemoteAdminWindow:
         somebody else's desk; it is masked now and carries the toggle every
         other password field in these four apps has since #202.
 
+        A `field` prompt refuses an empty answer out loud (#310): OK leaves the
+        window open and says an answer is required, the way the logon window
+        says all fields are. It used to close and hand back "", which every
+        caller reads as backing out - so the Admin was told nothing and nothing
+        was done. Cancel is still the way out, and still returns None.
+
         `messagebox` and `simpledialog` both grab, and a grab here would be
         this window stopping an engineer answering a popup - the one thing it
         may never do. `wait_window` on its own runs a nested event loop, so
@@ -538,6 +545,11 @@ class RemoteAdminWindow:
 
         foot = tk.Frame(dlg, bg=BG)
         foot.pack(side="bottom", fill="x")
+        # Packed empty before `fit`, so the refusal below has its line already
+        # and showing it cannot push OK off a window whose height is fixed.
+        err = tk.Label(foot, text="", bg=BG, fg=WARNING, font=font("body"),
+                       anchor="w")
+        err.pack(fill="x", padx=20, pady=(6, 0))
         ui_kit.rewrap(tk.Label(dlg, text=text, bg=BG, fg=TEXT,
                                font=font("body"), wraplength=340,
                                justify="left"), 40).pack(
@@ -552,6 +564,9 @@ class RemoteAdminWindow:
                 ui_kit.reveal(e)
 
         def take():
+            if field and not e.get().strip():
+                err.config(text="⚠  An answer is required.")
+                return
             out["value"] = e.get().strip() if field else True
             dlg.destroy()
 
@@ -659,12 +674,16 @@ class RemoteAdminWindow:
         self._load_rows()
 
     def _load_rows(self):
-        """The list, which needs no password at all - `GET /transactions` is
-        an ordinary read (ADR-0002). What the capability opens is what is
-        done to a row, not the sight of it."""
+        """The list, read with the password the row actions send (#301).
+
+        `GET /transactions` answers by credential since ADR-0027: the admin
+        password or the `manage_records` Capability Password reads every row,
+        in a JSON body as `GET /admin/server_config` takes it. An older server
+        ignores the body and serves the list as it always did."""
         try:
             r = api("get", "%s/transactions" % self.server_url,
-                    params={"include_cancelled": 1}, timeout=15)
+                    params={"include_cancelled": 1},
+                    json={"password": self.password}, timeout=15)
             self.rows = r.json() if r.ok else []
         except Exception:
             self.rows = []
@@ -1357,6 +1376,11 @@ class RemoteMailPanel:
             return False
         if pw is not None:
             self.pw_e.delete(0, "end")
+        if got.get("message"):
+            # The server's own sentence where the save had one to say - a
+            # Clear with nothing stored (#315) - rather than `said`, which
+            # would report a password removed that was never there.
+            self.panel.err.config(text="✓  " + got["message"], fg=SUCCESS)
         self.cfg["password_stored"] = bool(got.get("password_stored"))
         self._say_password()
         return True
@@ -1524,15 +1548,20 @@ class RemoteClientsPanel:
         self._take(self.panel.cfg.get("clients") or {})
 
     # -- what the server says ---------------------------------------------
-    def reload(self):
+    def reload(self, said="Re-read."):
         """Re-read the registry and repaint. Called after every command.
 
         `GET /clients` needs the same credential this panel was opened by -
         it is never open (#174) - so it goes through the window's own `_call`
         rather than a bare `api`, which is the difference from the Asset
         Proposals panel one class up, whose list is a credential-less read.
+
+        `said` is the line a successful re-read leaves. A command hands its
+        own over, because `_call` writes the line on success and the re-read
+        straight after a queued command used to replace "Queued." with
+        "Re-read." - so Log Off and Reset Identity never said they had queued.
         """
-        got = self.panel._call("get", "/clients", {}, "Re-read.")
+        got = self.panel._call("get", "/clients", {}, said)
         if got is None:
             return
         self._take(got)
@@ -1670,7 +1699,7 @@ class RemoteClientsPanel:
                             {"client_id": row.get("client_id"),
                              "command": command},
                             "Queued.") is not None:
-            self.reload()
+            self.reload("Queued.")
 
     def _push(self):
         """Queue `trust_cert` for every installation that has checked in.
@@ -1692,7 +1721,7 @@ class RemoteClientsPanel:
             return
         if self.panel._call("post", "/clients/push_cert", {},
                             "Queued for every installation.") is not None:
-            self.reload()
+            self.reload("Queued for every installation.")
 
 
 class RemoteProposalsPanel:
@@ -2211,6 +2240,18 @@ class RemoteCorrectionWindow:
         if not r.ok:
             self.err.config(text="✗  " + _server_words(r),
                             fg=DANGER)
+            return
+        # #308: a 200 whose `changed` is empty saved nothing - the sheet
+        # resolved the edit back to the row's own values. A server that
+        # predates `changed` sends none, and closes as it always did.
+        try:
+            got = r.json()
+        except ValueError:
+            got = {}
+        if isinstance(got, dict) and got.get("changed") == []:
+            self.err.config(text="Nothing changed - the lookup sheet's "
+                                 "values are what the row already holds.",
+                            fg=WARNING)
             return
         self.win.destroy()
         if self.on_done:

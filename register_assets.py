@@ -21,24 +21,26 @@ Headless-safe: nothing here draws, so `server.py` imports it at module level.
 over through `bind()` at import the way `server_cert.py` takes its paths -
 `from server import get_db` would execute the whole server a second time
 rather than reach the one running, because `server.py` runs as `__main__`
-under `applaunch`'s `runpy.run_path`. `_log_event` comes the same way, for the
-same reason. Which database a call reads is therefore still decided once, in
-`server.py`, by whoever bound it.
+under `applaunch`'s `runpy.run_path`. `_log_event` came the same way until
+#319; it is `server_log.py`'s, a sibling rather than the program, so it is
+imported from there. Which database a call reads is therefore still decided
+once, in `server.py`, by whoever bound it.
 """
 
 import re
 import sqlite3
 from datetime import datetime
 
+from server_log import _log_event
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there and
 # here as one thing.
 get_db = None
-_log_event = None
 
 
-def bind(*, get_db, log_event):
-    """Give this module the server's connection and its logger. Called once.
+def bind(*, get_db):
+    """Give this module the server's connection. Called once.
 
     Keyword-only and exhaustive: every name the moved code reads out of
     `server.py` is on this list, so what the two modules share is one
@@ -53,8 +55,6 @@ def bind(*, get_db, log_event):
     # and the moved code calls it bare - so the module global is set the one
     # way left rather than the name being spelt differently on each side.
     globals()["get_db"] = get_db
-    global _log_event
-    _log_event = log_event
 
 
 def _load_assets():

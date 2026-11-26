@@ -10,7 +10,7 @@ import io
 import os
 import sqlite3
 
-from server_checks.stage import (M, R, STAGE, _member_hash, add_txn, bad, eq,
+from server_checks.stage import (DS, M, R, STAGE, _member_hash, add_txn, bad, eq,
                                  fresh_db, head, ok, stored_form, txn)
 
 
@@ -244,8 +244,8 @@ def check_an_engineer_cannot_change_another_engineers_password():
     """One Engineer's password does not open another Engineer's row.
 
     `name` in the body is not proof of anything and is not meant to be. What
-    protects Alice Carter is that the current password is checked against Alice Carter's
-    row, so Brian Dawson's password is simply the wrong password there.
+    protects Alice is that the current password is checked against Alice's
+    row, so Brian's password is simply the wrong password there.
     """
     head("an Engineer changes only their own")
     db = fresh_db()
@@ -261,15 +261,15 @@ def check_an_engineer_cannot_change_another_engineers_password():
                json={"name": "Alice Carter",
                      "current_password": "amrpw",
                      "new_password": "amrtookover"})
-    eq("Brian Dawson's password does not open Alice Carter's row", r.status_code, 401)
-    eq("  and Alice Carter's password still works",
+    eq("Brian's password does not open Alice's row", r.status_code, 401)
+    eq("  and Alice's password still works",
        c.post("/auth/verify", json={"name": "Alice Carter",
                                     "password": "acarterpw"}).status_code, 200)
-    eq("  while the one Brian Dawson tried to set does not",
+    eq("  while the one Brian tried to set does not",
        c.post("/auth/verify", json={"name": "Alice Carter",
                                     "password": "amrtookover"}).status_code,
        401)
-    eq("  and Alice Carter's is still temporary", _flag(db, "Alice Carter"), 1)
+    eq("  and Alice's is still temporary", _flag(db, "Alice Carter"), 1)
 
     r = c.post("/auth/change_password",
                json={"name": "", "current_password": "amrpw",
@@ -375,14 +375,14 @@ def check_a_passwordless_engineer_is_unaffected():
     # The part that matters: their Transactions are untouched.
     tid = add_txn(db, team_member="Carol Evans", asset_number="NS-1")
     eq("their Transactions still list",
-       [t["id"] for t in c.get("/pending/Carol Evans").get_json()], [tid])
+       [t["id"] for t in c.get("/pending/Carol Evans", headers=DS("Carol Evans")).get_json()], [tid])
     eq("  Confirm still takes no password",
-       c.post("/confirm/%d" % tid).status_code, 200)
+       c.post("/confirm/%d" % tid, headers=DS("Carol Evans")).status_code, 200)
     eq("  and the row is confirmed", txn(db, tid)["confirmed"], 1)
     tid2 = add_txn(db, team_member="Carol Evans", asset_number="NS-2")
     eq("  Reject still takes no password either",
-       c.post("/reject/%d" % tid2, json={"reason": "not mine"}).status_code,
-       200)
+       c.post("/reject/%d" % tid2, json={"reason": "not mine"},
+              headers=DS("Carol Evans")).status_code, 200)
 
 
 def check_the_no_password_refusal_names_the_remedy():

@@ -20,10 +20,10 @@ from server_gui import _CONSOLE_UNLOCKED, _console_unlock
 
 
 def _decided(row, word):
-    """`Confirmed (auto)`: the state, and `(auto)` when the answer was
-    auto-approved. `origin` is NULL on a row decided before 106."""
+    """`Confirmed (mobile)`: the state, and where the answer was given when that
+    was not a desktop. `origin` is NULL on a row decided before 106."""
     o = row["origin"]
-    return "%s (%s)" % (word, o) if o in ("auto",) else word
+    return "%s (%s)" % (word, o) if o in ("mobile", "auto") else word
 
 
 def _bind_palette():
@@ -632,8 +632,13 @@ def manage_records(parent):
                     continue
             if stamp is None:
                 err_lbl.config(text="✗  Use YYYY-MM-DD HH:MM, e.g. %s."
-                                    % datetime.now().strftime("%Y-%m-%d %H:%M"))
+                                    % datetime.now().strftime("%Y-%m-%d %H:%M"),
+                               fg=DANGER)
                 return
+            # #308: the field shows the minute and the row holds seconds, so
+            # an untouched time sent back as typed would always count as moved
+            # - and quietly cut the row's time to the minute.
+            when = row["timestamp"] if raw == shown else stamp.isoformat()
             payload, status = S._modify_transaction(tid, {
                 "asset_number":  asset_e.get().strip(),
                 "serial_number": serial_e.get().strip(),
@@ -641,10 +646,19 @@ def manage_records(parent):
                 "team_member":   member_v.get(),
                 "direction":     dir_v.get(),
                 "notes":         notes_e.get().strip(),
-                "timestamp":     stamp.isoformat(),
+                "timestamp":     when,
             })
             if status != 200:
-                err_lbl.config(text="✗  " + payload.get("error", "Refused."))
+                err_lbl.config(text="✗  " + payload.get("error", "Refused."),
+                               fg=DANGER)
+                return
+            # #308: saved, and nothing moved - the sheet resolved the edit
+            # back to what the row holds. Said here rather than reported as
+            # a correction.
+            if payload.get("changed") == []:
+                err_lbl.config(text="Nothing changed - the lookup sheet's "
+                                    "values are what the row already holds.",
+                               fg=WARNING)
                 return
             dlg.destroy()
             load_rows()

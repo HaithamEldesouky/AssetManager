@@ -236,6 +236,46 @@ def _iis_tls_bound():
     return _port_serves_tls()
 
 
+def _iis_site_name(cert_path):
+    """The host name the IIS site answers to, or None off IIS (#342).
+
+    A site bound with a host header - `*:443:assetmanager.example.com`, the
+    shape every site has once several share one port - answers that name
+    and nothing else: a request to `127.0.0.1` matches no binding and IIS
+    says 404 before this process is asked. So the console's loopback probe
+    has to say the name, as SNI and as Host, or it reads a healthy server as
+    NOT RESPONDING; and the URL the Overview card shows has to be that name,
+    not the machine's.
+
+    The name is read from `cert_path`, the certificate the clients pin,
+    rather than from IIS: the bindings are in applicationHost.config, which
+    the app pool identity cannot read and this console may not be elevated
+    to read either. The certificate is the next-best record of the same
+    fact, because a client that reaches this site verifies the name it asked
+    for against it - the first DNS name in its SANs, else its CN. Off IIS,
+    or with no certificate or no `cryptography` to read it, None, and every
+    caller behaves exactly as it did before this existed.
+    """
+    if _iis_host() is None:
+        return None
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        with open(cert_path, "rb") as f:
+            cert = x509.load_pem_x509_certificate(f.read())
+    except Exception:
+        return None
+    try:
+        sans = cert.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+    except Exception:
+        sans = []
+    if sans:
+        return sans[0]
+    cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    return cn[0].value if cn else None
+
+
 def _bind_cert_command(install_dir=None):
     """The elevated command that moves the IIS binding, as a list. C4.
 

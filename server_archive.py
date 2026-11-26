@@ -81,6 +81,11 @@ import sqlite3
 import sys
 from datetime import datetime
 
+# The System Log's writer and its reader, imported from the sibling that
+# defines them since #319 rather than handed over by server.py, which only
+# imported them to pass them on.
+from server_log import _log_event, event_phrase
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there
 # and here as one thing. `_db_path` is the exception and is named for what
@@ -93,15 +98,13 @@ ADMIN_CFG_PATH = None
 SERVER_CFG_PATH = None
 LOOKUP_PATH = None
 _db_path = None
-_log_event = None
 _maintenance = None
-event_phrase = None
 get_db = None
 
 
 def bind(*, app_version, base_dir, migrations_dir, restore_aside_dir,
          admin_cfg_path, server_cfg_path, lookup_path, db_path, get_db,
-         log_event, maintenance, event_phrase):
+         maintenance):
     """Give this module everything it reads out of server.py. Called once.
 
     Keyword-only and exhaustive, the same contract `server_cert.bind()`, the
@@ -136,7 +139,7 @@ def bind(*, app_version, base_dir, migrations_dir, restore_aside_dir,
     """
     global APP_VERSION, BASE_DIR, MIGRATIONS_DIR, RESTORE_ASIDE_DIR
     global ADMIN_CFG_PATH, SERVER_CFG_PATH, LOOKUP_PATH
-    global _db_path, _log_event, _maintenance
+    global _db_path, _maintenance
     APP_VERSION = app_version
     BASE_DIR = base_dir
     MIGRATIONS_DIR = migrations_dir
@@ -145,14 +148,13 @@ def bind(*, app_version, base_dir, migrations_dir, restore_aside_dir,
     SERVER_CFG_PATH = server_cfg_path
     LOOKUP_PATH = lookup_path
     _db_path = db_path
-    _log_event = log_event
     _maintenance = maintenance
     # `global get_db` is a syntax error where `get_db` is also the
     # parameter, and the moved code calls both of these bare - so the module
     # globals are set the one way left, exactly as `register_assets.bind()`
-    # and `server_log.bind()` set theirs.
+    # and `server_log.bind()` set theirs. (`event_phrase` was the second of
+    # the two until #319 imported it from `server_log.py` above.)
     globals()["get_db"] = get_db
-    globals()["event_phrase"] = event_phrase
 
 
 # ─── Schema migrations ───────────────────────────────────────────

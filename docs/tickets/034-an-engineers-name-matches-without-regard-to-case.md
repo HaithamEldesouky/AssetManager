@@ -14,7 +14,7 @@ person. Today they are not, and the failures are not cosmetic:
 
 - **`_save_member` creates a second Engineer.** It reads `SELECT * FROM team_members WHERE
   name=?` (`server.py:3375`) to decide between an update and an insert, so `alice
-  carter` typed with different capitalisation misses the row and inserts
+  carter` typed into the Storekeeper's Add New Engineer misses the row and inserts
   beside it. The list then holds two people who are one person, each with their own Own
   Password, their own profile and their own Auto-Approve flag.
 - **`/auth/verify` answers `no_member`** for a name that differs only in case, so the

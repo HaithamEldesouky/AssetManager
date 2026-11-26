@@ -38,6 +38,28 @@ _bind_palette()
 server_gui.THEME.watch(_bind_palette)
 
 
+def _desktop_cell(app, held):
+    """The Desktop Session column for one Client (#296).
+
+    A verdict on a Notifier only: a Storekeeper answers no Transaction, so
+    "no" there would read as a machine the switch is about to strand.
+    """
+    if (app or "").lower() != "notifier":
+        return "—"
+    return "yes" if held else "no"
+
+
+def _storekeeper_cell(app, held):
+    """The Storekeeper Session column for one Client (#302).
+
+    `_desktop_cell`'s mirror: a verdict on a Storekeeper only, a Notifier
+    answering through its Engineer's Desktop Session instead.
+    """
+    if (app or "").lower() != "storekeeper":
+        return "—"
+    return "yes" if held else "no"
+
+
 def client_list(parent):
     """Connected Clients - which installations exist, and when each was last
     heard from. **The Clients section's pane**, not a window (#260/085).
@@ -56,7 +78,7 @@ def client_list(parent):
     itself BG and a pane is CARD, which is what the other five sections are
     and what the list's own `S.Treeview` block was already drawn in.
 
-    Everything else is the window's, unchanged: the nine columns at their
+    Everything else is the window's, unchanged: the columns at their
     widths, the header and its caption, the commands list below them, and Log
     Off Selected and Reset Identity on a footer that is offered nowhere else
     in the application. Send Command, one level inside here, is still a
@@ -127,15 +149,24 @@ def client_list(parent):
     # *different* old certificates have to be told apart. The full 95
     # characters are on the line under the list, which is where one
     # fingerprint is actually compared against another.
-    cols = ("hostname", "app", "version", "cert", "member", "os_user",
-            "address", "reported", "last_seen", "ago")
+    # Desktop Session sits beside Engineer (#296, ADR-0026): whether that
+    # Notifier's Engineer has logged on there, without which it answers
+    # nothing (#298).
+    # Storekeeper Session is its twin (#302, ADR-0027): whether the store
+    # machine holds the credential, without which it records nothing (#303).
+    cols = ("hostname", "app", "version", "cert", "member", "desktop",
+            "storekeeper", "os_user", "address", "reported", "last_seen",
+            "ago")
     headers = {"hostname": "Hostname", "app": "App", "version": "Version",
                "cert": "Certificate", "member": "Engineer",
+               "desktop": "Desktop Session",
+               "storekeeper": "Storekeeper Session",
                "os_user": "Windows Account", "address": "Source Address",
                "reported": "Reported Address",
                "last_seen": "Last Check-in", "ago": "Ago"}
     widths = {"hostname": 125, "app": 85, "version": 60, "cert": 100,
-              "member": 120, "os_user": 120, "address": 100,
+              "member": 120, "desktop": 105, "storekeeper": 125,
+              "os_user": 120, "address": 100,
               "reported": 110, "last_seen": 100, "ago": 60}
     tree = ttk.Treeview(pane, columns=cols, show="headings", height=9)
     for c in cols:
@@ -202,6 +233,8 @@ def client_list(parent):
         # Server Settings window while this one is open, and Refresh is what
         # the Admin presses to see what that did to the fleet.
         served = _cert_fingerprint()
+        desk = S._desktop_session_clients()
+        store = S._storekeeper_session_clients()
         held_cert.clear()
         for r in rows:
             held_cert[r["client_id"]] = r["cert_fingerprint"] or ""
@@ -214,7 +247,10 @@ def client_list(parent):
             tree.insert("", "end", iid=r["client_id"], tags=(tag,), values=(
                 r["hostname"] or "—", r["app"] or "—", r["version"] or "—",
                 cert_cell(r["cert_fingerprint"], served),
-                r["member"] or "—", r["os_user"] or "—", r["address"] or "—",
+                r["member"] or "—",
+                _desktop_cell(r["app"], r["client_id"] in desk),
+                _storekeeper_cell(r["app"], r["client_id"] in store),
+                r["os_user"] or "—", r["address"] or "—",
                 r["reported_address"] or "—",
                 _when_ts(r["last_seen"]), _ago_ts(r["last_seen"]) or "—"))
         still = [c for c in keep if tree.exists(c)]
@@ -500,7 +536,7 @@ def client_list(parent):
         **The threshold is typed here, and saved.** Until #268 this was
         chosen from a fixed list and stored nowhere - an act somebody
         performed by hand when a batch of machines had been reimaged. It is
-        now also what `_client_sweep_loop` runs on its own every hour, so
+        now also what `_client_sweep_once` runs on its own every hour, so
         what is confirmed here is not just this one clear: saving it is what
         lets an Admin who never opens this dialog again still get the
         housekeeping they asked for once.
@@ -631,6 +667,27 @@ def client_list(parent):
         ui_kit.fit(d, max(480, rrow.min_width() + 36))
         age_entry.bind("<Return>", lambda _e: go())
 
+    def revoke_storekeeper():
+        """End the Storekeeper Session (#302), 123's `end_storekeeper_session`.
+
+        Not per Client: there is one, so there is nothing to select. Asked
+        with a plain confirmation like Manage Users' Revoke - the console is
+        already unlocked for this section, and ending a session is the
+        reversible act: the Admin opens another at the store machine.
+        """
+        if not mb.askyesno(
+                "Revoke Storekeeper Session",
+                "End the Storekeeper Session?\n\nThe Storekeeper's next "
+                "submission is refused until the Admin opens another at the "
+                "store machine.",
+                icon="warning", parent=top):
+            return
+        n = S.server_mobile.end_storekeeper_session(actor="Admin (Server GUI)")
+        load_rows()
+        mb.showinfo("Revoke Storekeeper Session",
+                    "The Storekeeper Session was ended." if n else
+                    "There was no Storekeeper Session to end.", parent=top)
+
     # CARD for the same reason the pane is: a pill's first colour is the
     # surface it sits on, and this footer sits on the stage now. The three
     # dialogs above keep BG - they are still windows.
@@ -646,6 +703,8 @@ def client_list(parent):
           (CARD, CARD2, LINE, "white"), push_cert),
          ("⌦  Clear Old", "⌦  Clear",
           (CARD, CARD2, LINE, "white"), clear_old),
+         ("🔑  Revoke Storekeeper", "🔑  Revoke",
+          (CARD, CARD2, LINE, "white"), revoke_storekeeper),
          ("↻  Refresh", "↻", (CARD, CARD2, LINE, SUBTEXT),
           lambda: (load_rows(), load_commands()))],
         kind="footer")

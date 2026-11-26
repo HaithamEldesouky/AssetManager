@@ -2,13 +2,13 @@
 
 Adds one column to transactions:
 
-    origin  'desktop' or 'auto' - the route an answer came through,
+    origin  'desktop', 'mobile' or 'auto' - the route an answer came through,
             NULL where the row was decided before this existed
 
 Chosen by the Asset Server from the route (`POST /confirm/<id>` and
 `POST /reject/<id>` write 'desktop', `_create_transaction` and
 `_auto_accept_pass` write 'auto') and never read from a request body, which
-is the whole point of recording it (#282).
+is the whole point of recording it: ADR-0023.
 
 **Backfill: 'auto' where `auto_approved = 1`, otherwise NULL.** An
 auto-approved row is the one fact an old row holds about how it was decided.

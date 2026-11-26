@@ -17,7 +17,7 @@ define Pending or Confirmed.
 
 It was rejected because deleting the row destroys the only evidence that
 anything was ever recorded. Afterwards there is no way to answer "was this asset
-ever logged out to Brian Dawson?" — the answer looks identical whether it never happened
+ever logged out to Brian?" — the answer looks identical whether it never happened
 or happened and was undone. The Storekeeper's own mistake becomes unauditable at
 exactly the moment somebody would want to audit it, and the Engineer who saw a
 Notifier popup for it has no way to reconcile that memory with the history.

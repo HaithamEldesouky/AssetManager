@@ -10,9 +10,10 @@ import io
 import json
 import os
 
-from client_checks.stage import (C, SE, SK, STAGE, _offline, bad, close,
-                                 controls, eq, head, measure, ok, quiesce, run,
-                                 skip, tk_or_skip, widgets)
+from client_checks.stage import (C, SB, SE, SK, SRC, STAGE,
+                                 _enclosing_functions, _offline, bad, close,
+                                 controls, eq, head, measure, ok, quiesce,
+                                 pump_until, run, skip, tk_or_skip, widgets)
 
 
 def check_the_storekeeper_windows_fit():
@@ -21,9 +22,9 @@ def check_the_storekeeper_windows_fit():
     Six of the nine this file measured when it was written were smaller than
     their children, measured before ui_kit.fit was called here: Admin Login
     47px short with its Login button 1px tall and never mapped, Server Settings
-    35px short with Save at 11px of 46, Delete David Foster7px short with the
+    35px short with Save at 11px of 46, Delete Engineer 47px short with the
     same 1px button, Cancel Transaction 21px short as a Pending row and 27px as
-    a Confirmed one, and Add Carol Evans7px narrow. Delete Engineer is not one
+    a Confirmed one, and Add Engineer 37px narrow. Delete Engineer is not one
     of the eight now: 013 took it out of this app, along with Add Engineer's
     password field and its permission ticks. The measurements stay as written
     because they are the record of what each window had lost - Add Engineer's
@@ -84,6 +85,8 @@ def check_the_storekeeper_windows_fit():
              "delivery.csv", ["Asset No", "Serial Number", "Type", "Model"],
              [["F-1", "FS-1", "Laptop", "T14"]]), True),
         ("Admin Login", app._open_settings, True),
+        # The one dialog this app opens by itself (ADR-0027).
+        ("Admin required", app._show_admin_required, True),
         ("Server Settings", app._show_settings_window, True),
         ("Server Settings, Server URL only",
          lambda: app._show_settings_window(url_only=True), True),
@@ -887,6 +890,9 @@ def check_the_storekeeper_offers_adding_an_engineer_while_it_may():
     root = tk.Tk()
     root.geometry("1360x830+0+0")
     app = SK.StorekeeperApp(root)
+    # A heartbeat with no session held asks for one since #303; this check
+    # is about the offer, so the Admin required dialog is not put up.
+    app._admin_required = lambda: None
     root.update_idletasks()
     root.update()
 
@@ -995,6 +1001,9 @@ def check_the_storekeeper_takes_its_name_from_the_server():
         root = tk.Tk()
         root.geometry("1360x830+0+0")
         app = SK.StorekeeperApp(root)
+        # A heartbeat with no session held asks for one since #303; this check
+        # is about the name, so the Admin required dialog is not put up.
+        app._admin_required = lambda: None
         root.update_idletasks()
 
         eq("a fresh install records under the column default",
@@ -1216,13 +1225,71 @@ def check_the_export_summarises_the_rows_it_was_given():
        "_members" in body(app), True)
 
 
+def check_the_export_says_a_backwards_range_is_backwards():
+    """#313: From after To is refused before the query, and says why.
+
+    It went to the server, matched nothing, and answered "No records match
+    the selected filters." - which says the store is empty for that range
+    rather than that the range runs the wrong way. The negative half: a range
+    that runs forward still reaches GET /export, so the refusal is about the
+    order of the two dates and not a wall in front of every export.
+    """
+    head("the export says a backwards range is backwards (#313)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    class _Answer(object):
+        status_code, ok = 500, False
+
+        def json(self):
+            return {}
+
+    sent = []
+
+    def _api(method, url, **kw):
+        sent.append((method, url.rsplit("/", 1)[-1]))
+        return _Answer()
+
+    root = tk.Tk()
+    root.withdraw()
+    saved = (SE.api, SE.messagebox.showerror)
+    try:
+        SE.api = _api
+        # openpyxl missing is a modal box; nothing here is about it.
+        SE.messagebox.showerror = lambda *a, **k: None
+        d = SE.ExportDialog(root, "http://127.0.0.1:1", [], {})
+        d.from_e.delete(0, "end")
+        d.from_e.insert(0, "20/03/2026")
+        d.to_e.delete(0, "end")
+        d.to_e.insert(0, "10/03/2026")
+        d._export()
+        eq("From after To says the range is backwards",
+           d.err_lbl.cget("text"),
+           "From is after To - the range is backwards.")
+        eq("  and asks the server nothing", sent, [])
+
+        d.to_e.delete(0, "end")
+        d.to_e.insert(0, "20/03/2026")
+        d._export()
+        eq("a one-day range is not backwards and is not refused as one",
+           "backwards" in d.err_lbl.cget("text"), False)
+        d.win.destroy()
+    finally:
+        SE.api, SE.messagebox.showerror = saved
+        quiesce(root)
+
+
 def check_the_storekeeper_names_nobody_in_its_source():
     """No Transaction this app submits carries a hardcoded name.
 
     A source check: the three bodies - the form, the offline buffer and the
     bulk flush - are reached through a server this file deliberately does not
     have, and a literal left in one of them would only show up as a Transaction
-    recorded under the wrong person months later.
+    recorded under the wrong person months later. A **name** is a string: the
+    `"storekeeper": True` that asks `POST /auth/session` for a Storekeeper
+    Session (#300) is the same key spelled for a different request and names
+    nobody.
     """
     head("the Storekeeper names nobody in its source")
     src = io.open(os.path.join(STAGE, "storekeeper_app.py"),
@@ -1234,7 +1301,8 @@ def check_the_storekeeper_names_nobody_in_its_source():
             continue
         for k, v in zip(node.keys, node.values):
             if (isinstance(k, ast.Constant) and k.value == "storekeeper"
-                    and isinstance(v, ast.Constant)):
+                    and isinstance(v, ast.Constant)
+                    and isinstance(v.value, str)):
                 literal.append((node.lineno, v.value))
     eq("no Transaction body names a storekeeper outright", literal, [])
     eq("the default is stated once, in DEFAULT_CFG",
@@ -1439,3 +1507,770 @@ def check_the_tray_helper_builds_a_menu_pystray_accepts():
         ok("pystray took every item the helper built")
     except Exception as e:
         bad("pystray refused the menu: %r" % (e,))
+
+
+def check_the_history_redraw_reads_each_day_once():
+    """Grouped by day, the history works out each row's day once.
+
+    It counted a day band by rescanning every row at each new day, which is
+    rows x days: three thousand rows over 250 days took seconds on the Tk
+    thread, after every submit and every fifteen seconds, and the window froze
+    for it. Counted rather than timed - a time is a race on a loaded machine
+    and a call count is not - and every band's own count is read back beside
+    it, so a fill that is cheap because it counts wrongly cannot pass.
+    """
+    head("the Storekeeper's history reads each row's day once")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    from datetime import datetime, timedelta
+
+    root = tk.Tk()
+    root.geometry("1360x830+0+0")
+    app = SK.StorekeeperApp(root)
+    root.update_idletasks()
+    try:
+        # Twelve rows a day over 250 days, newest first as /transactions
+        # sends them; under a year, so no two days share a label.
+        start = datetime(2026, 1, 1, 9, 0)
+        rows = [{"id": n, "asset_number": "AM-%d" % n, "serial_number": "",
+                 "asset_model": "", "asset_type": "Laptop",
+                 "team_member": "Brian Dawson", "direction": "Out Store",
+                 "rejection_reason": "", "notes": "",
+                 "timestamp": (start - timedelta(days=n // 12)).isoformat(),
+                 "confirmed": 1, "rejected": 0, "cancelled": 0}
+                for n in range(3000)]
+        calls = []
+        real = SK.StorekeeperApp._day_label
+
+        def counted(ts):
+            calls.append(ts)
+            return real(ts)
+        app._day_label = counted
+        app._fill_table(app.tree, rows, grouped=True)
+
+        if len(calls) > len(rows):
+            bad("History read a day %d times for %d rows - every band "
+                "rescanning the rows is what froze the window"
+                % (len(calls), len(rows)))
+        else:
+            ok("History read %d days for %d rows" % (len(calls), len(rows)))
+
+        first = app.tree.ui_cols[0]
+        counts = [int(app.tree.set(i, first).rsplit(None, 1)[-1])
+                  for i in app.tree.get_children()
+                  if "group" in app.tree.item(i, "tags")]
+        eq("  and drew 250 bands of twelve", (len(counts), set(counts)),
+           (250, {12}))
+    finally:
+        close(root, [])
+        quiesce(root)
+
+
+class _Answer(object):
+    """What `common.api` hands back, as far as these checks read it."""
+
+    def __init__(self, status, body=None):
+        self.status_code, self._body = status, (body or {})
+        self.ok = status < 400
+        self.content = b"{}"
+
+    def json(self):
+        return self._body
+
+
+class _Wire(object):
+    """Every request the Storekeeper makes, recorded and answered by `answer`.
+
+    A worker thread may be the one calling, so the record is locked. Nothing
+    here answers a route nobody gave it a reply for: it raises, which is the
+    stage's whole server (`_offline`) and keeps a call the check did not mean
+    to cause from passing as one that worked.
+    """
+
+    def __init__(self):
+        import threading
+        self.calls, self.bodies, self.answer = [], [], None
+        self._lock = threading.Lock()
+
+    def __call__(self, method, url, *_a, **kw):
+        from urllib.parse import urlsplit
+        path = urlsplit(url).path
+        with self._lock:
+            self.calls.append((method, path, dict(kw.get("headers") or {})))
+            self.bodies.append(kw.get("json"))
+        got = self.answer(method, path, kw.get("json") or {})
+        if got is None:
+            raise OSError("client-checks: nothing answers %s %s"
+                          % (method, path))
+        return got
+
+    def reset(self):
+        with self._lock:
+            del self.calls[:], self.bodies[:]
+
+    def sent(self, method, path):
+        """The Authorization header of every such request, in order."""
+        with self._lock:
+            return [h.get("Authorization", "") for m, p, h in self.calls
+                    if (m, p) == (method, path)]
+
+
+def _admin_dialogs(tk, root):
+    return [w for w in widgets(root) if isinstance(w, tk.Toplevel)
+            and w.winfo_exists() and w.title() == "Admin required"]
+
+
+def _on_disk(needle):
+    """Every file beside the app that holds `needle` in the plain."""
+    out = []
+    for name in os.listdir(STAGE):
+        full = os.path.join(STAGE, name)
+        if os.path.isfile(full):
+            with io.open(full, "rb") as f:
+                if needle.encode("utf-8") in f.read():
+                    out.append(name)
+    return out
+
+
+def _turn_until(root, ready, bound=10.0):
+    """Run the event loop until `ready()`, for work a thread hands back.
+
+    `pump_until` turns `update()`, which does not make Tk a main loop, and a
+    worker that calls `root.after` waits a second for one and then raises. So
+    the loop here is a real one, quit from a poll the moment `ready()` holds.
+    """
+    import time
+    end = time.time() + bound
+
+    def poll():
+        if ready() or time.time() >= end:
+            root.quit()
+        else:
+            root.after(10, poll)
+    root.after(10, poll)
+    root.mainloop()
+    return ready()
+
+
+def _press(tk, dlg, label):
+    for c in widgets(dlg):
+        if c.winfo_class() == "Button" and str(c.cget("text")) == label:
+            c.invoke()
+            return True
+    return False
+
+
+def _type_and_open(tk, dlg, password):
+    entry = [c for c in widgets(dlg) if c.winfo_class() == "Entry"][0]
+    entry.delete(0, "end")
+    entry.insert(0, password)
+    return _press(tk, dlg, "Open session")
+
+
+def _said_on(dlg):
+    return " ".join(str(c.cget("text")) for c in widgets(dlg)
+                    if c.winfo_class() == "Label")
+
+
+def _held_session():
+    """The 401 a server answers with when it wants a session."""
+    return _Answer(401, {"error": "Log on again.", "code": "session_required"})
+
+
+def check_the_storekeeper_sends_its_session():
+    """The Storekeeper Session: opened by an Admin in the app, kept encrypted,
+    and sent on four routes and no others (ADR-0027, #300).
+
+    Four things are asserted and each has a half that could not pass by
+    finding nothing: the dialog is offered only by a server whose /health says
+    it issues sessions, and not again once put away; what the dialog stores is
+    ciphertext with no plaintext of the token or the password anywhere beside
+    the app, a refused password stores nothing; the header is on exactly the
+    four routes - each driven through the code that makes it, the Bulk window
+    and the Export dialog included - while members, proposals and the lookup go
+    without it; and a server that is not asked, or a Storekeeper holding no
+    session, sends no header at all.
+
+    The replacement for the Notifier's check of the same shape
+    (`check_the_notifier_sends_its_desktop_session`), and for the same reason
+    it is driven rather than read: the header added to a call is one a source
+    sweep can see only by name.
+    """
+    head("the Storekeeper sends its Storekeeper Session")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import sys
+    if sys.platform != "win32":
+        skip("DPAPI is Windows's, and the token is kept with it or not at all")
+        return
+
+    wire = _Wire()
+    token = "tok-" + "7" * 40
+    password = "pw-" + "9" * 12
+    row = {"asset_number": "IT-0001", "serial_number": "", "asset_type": "Laptop",
+           "asset_model": "", "team_member": "Brian Dawson",
+           "direction": "Out Store", "notes": "", "storekeeper": "Storekeeper User"}
+
+    def server(method, path, body):
+        if (method, path) == ("post", "/auth/session"):
+            if body.get("password") == password:
+                return _Answer(200, {"token": token})
+            return _Answer(401, {"error": "Wrong password.",
+                                 "code": "bad_password"})
+        return {("post", "/transactions"): _Answer(201, {"id": 1}),
+                ("get", "/transactions"): _Answer(200, []),
+                ("get", "/stats"): _Answer(200, {}),
+                ("get", "/export"): _Answer(200, []),
+                ("get", "/members"): _Answer(200, [{"name": "Brian Dawson"}]),
+                ("get", "/assets/proposals"): _Answer(200, [])}.get(
+                    (method, path))
+
+    def forget_files():
+        for path in (SK.SESSION_PATH, SK.BUFFER_PATH, SK.SEEN_REJECTIONS_PATH):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    real = SK.api, C.api, SB.api, SE.api, SK.messagebox, SB.messagebox
+    root = None
+    try:
+        forget_files()
+        root = tk.Tk()
+        root.geometry("1360x830+0+0")
+        app = SK.StorekeeperApp(root)
+        root.update_idletasks()
+        root.update()
+
+        class _MB(object):
+            def __getattr__(self, _name):
+                return lambda *a, **k: None
+        SK.messagebox = SB.messagebox = _MB()
+        SK.api = C.api = SB.api = SE.api = wire
+        wire.answer = server
+        ticks = []
+        app._start_tick = lambda: ticks.append(1)
+
+        # -- no heartbeat yet: nothing asked, nothing sent
+        app._note_health({})
+        root.update()
+        eq("no heartbeat yet gets no dialog",
+           len(_admin_dialogs(tk, root)), 0)
+        eq("  and an app holding none sends no header",
+           SK.session_header(), {})
+
+        # -- a heartbeat and no token held: the dialog, once, whatever /health
+        # says of sessions (#303 - every server refuses a Storekeeper without)
+        app._note_health({"storekeeper_can_cancel": True})
+        root.update()
+        dlgs = _admin_dialogs(tk, root)
+        eq("a server that says nothing of sessions still gets the Admin "
+           "required dialog", len(dlgs), 1)
+        app._note_health({"storekeeper_session": True})
+        root.update()
+        eq("  and the next heartbeat does not open a second",
+           len(_admin_dialogs(tk, root)), 1)
+        close(root, dlgs)
+        root.update()
+        notes = " ".join(str(c.cget("text")) for c in widgets(app.notices)
+                         if c.winfo_class() == "Label")
+        eq("  put away without a session it is left as a notice on the window",
+           "Admin required" in notes, True)
+        app._note_health({"storekeeper_session": True})
+        root.update()
+        eq("  and is not put up again on a later tick",
+           len(_admin_dialogs(tk, root)), 0)
+
+        # -- the dialog: a wrong password stores nothing, the right one a token
+        app._session_asked = False
+        app._note_health({"storekeeper_session": True})
+        root.update()
+        dlg = _admin_dialogs(tk, root)[0]
+        wire.reset()
+        _type_and_open(tk, dlg, "not-" + password)
+        _turn_until(root, lambda: "Wrong password" in _said_on(dlg))
+        eq("a refused password is shown in the server's words",
+           "Wrong password" in _said_on(dlg), True)
+        eq("  stores no session", os.path.exists(SK.SESSION_PATH), False)
+        eq("  and leaves the dialog for another try", dlg.winfo_exists(), 1)
+
+        _type_and_open(tk, dlg, password)
+        _turn_until(root, lambda: not dlg.winfo_exists())
+        eq("the admin password closes the dialog", dlg.winfo_exists(), 0)
+        asked = [(b, h) for (m, pth, h), b in zip(wire.calls, wire.bodies)
+                 if (m, pth) == ("post", "/auth/session")]
+        eq("  and asks POST /auth/session as a Storekeeper, with this "
+           "Client's client_id and no session of its own to send",
+           [(sorted(b), b["storekeeper"], bool(b["client_id"]), h)
+            for b, h in asked[-1:]],
+           [(["client_id", "password", "storekeeper"], True, True, {})])
+        eq("  and keeps what it was given, in a file of its own",
+           (C.session_token(SK.SESSION_PATH),
+            os.path.basename(SK.SESSION_PATH)),
+           (token, "storekeeper_session.dat"))
+        eq("  with no plaintext token and no password anywhere beside the app",
+           (_on_disk(token), _on_disk(password)), ([], []))
+        eq("  and what was held is sent at once, not at the next tick",
+           len(ticks), 1)
+        app._note_health({"storekeeper_session": True})
+        root.update()
+        eq("  and an app holding one is not asked again",
+           len(_admin_dialogs(tk, root)), 0)
+
+        # -- the header: on the four routes, each through its own code
+        wire.reset()
+        app._buffer_save([dict(row)])
+        app._flush_buffer()                          # POST /transactions
+        app._fetch_history()                         # GET /transactions, /stats
+        d = SE.ExportDialog(root, app.server_url, [], SK.session_header())
+        d._export()                                  # GET /export
+        d.win.destroy()
+        app._bulk.open()
+        root.update()
+        app._bulk._bulk_queue[:] = [
+            {"asset_number": "IT-0002", "serial_number": "",
+             "asset_type": "Laptop", "asset_model": "", "scanned": "IT-0002",
+             "known": True}]
+        app._bulk._bulk_member.set("Brian Dawson")
+        app._bulk._bulk_direction.set("Out Store")
+        app._bulk._bulk_submit_all()                 # POST /transactions
+        os.path.exists(SK.SEEN_REJECTIONS_PATH) and os.remove(
+            SK.SEEN_REJECTIONS_PATH)
+        app._init_seen_rejected()                    # GET /export
+        # And the ones that are not the four.
+        app._load_members()
+        app._poll_proposals()
+        root.update()
+
+        want = "Bearer %s" % token
+        eq("recording a Transaction carries the session, from the buffer's "
+           "flush and from the Bulk window alike",
+           wire.sent("post", "/transactions"), [want, want])
+        eq("  and so does the history", wire.sent("get", "/transactions"),
+           [want])
+        eq("  and the counts", wire.sent("get", "/stats"), [want])
+        eq("  and the export, from the dialog and from the first run's "
+           "baseline", wire.sent("get", "/export"), [want, want])
+        carried = sorted({(m, p) for m, p, h in wire.calls
+                          if "Authorization" in h})
+        eq("  and no other request does",
+           carried, [("get", "/export"), ("get", "/stats"),
+                     ("get", "/transactions"), ("post", "/transactions")])
+        eq("  not the Engineers, which are open",
+           wire.sent("get", "/members"), [""])
+        eq("  nor the proposals, which write nothing into the register",
+           wire.sent("get", "/assets/proposals"), [""])
+
+        tree = ast.parse(SRC["storekeeper_app.py"])
+        where = _enclosing_functions(tree)
+        asked = sorted({where.get(n) for n in ast.walk(tree)
+                        if isinstance(n, ast.Call)
+                        and isinstance(n.func, ast.Name)
+                        and n.func.id == "session_header"})
+        eq("in the source, only the four routes' callers ask for the header",
+           asked, ["_fetch_history", "_flush_buffer", "_init_seen_rejected",
+                   "_open_export", "_submit"])
+        bulk = ast.parse(SRC["storekeeper_bulk.py"])
+        where = _enclosing_functions(bulk)
+        eq("  and in the Bulk window only its submit",
+           sorted({where.get(n) for n in ast.walk(bulk)
+                   if isinstance(n, ast.Attribute)
+                   and n.attr == "session_header"}), ["_bulk_submit_all"])
+        eq("  and the Notifier's token file is a different file",
+           SK.SESSION_PATH != os.path.join(STAGE, "desktop_session.dat"),
+           True)
+    finally:
+        SK.api, C.api, SB.api, SE.api, SK.messagebox, SB.messagebox = real
+        if root is not None:
+            close(root, [])
+            quiesce(root)
+        forget_files()
+
+
+def check_a_refused_session_holds_the_movement_and_replays_it_once():
+    """A 401 `session_required` is the server saying it wants an Admin, not
+    that the row is wrong (ADR-0027).
+
+    `_flush_buffer` sent every 4xx but 409 to the bin as a refusal the server
+    will always make, so a Storekeeper Session revoked at Connected Clients
+    would have turned the day's buffer into forty dropped movements. The
+    negative half is the 401 that is **not** `session_required`, which is still
+    that refusal and still dropped, so this does not pass by holding anything
+    the server says no to.
+
+    What is asserted: a Submit that is refused is buffered, not dropped or
+    shown as an error, and puts up the dialog; the dead token is removed; a
+    flush stops at the first refusal and keeps every row in order; a refused
+    read - the history, or the counts alone - opens the dialog too; the Bulk
+    window holds its rows the same way; and once an Admin has opened a session
+    every held row is sent exactly once.
+    """
+    head("a refused session holds the movement and replays it once")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import sys
+    if sys.platform != "win32":
+        skip("DPAPI is Windows's, and the token is kept with it or not at all")
+        return
+
+    wire = _Wire()
+    token = "tok-" + "5" * 40
+    password = "pw-" + "3" * 12
+    state = {"session": False}
+    shown = []
+
+    def server(method, path, body):
+        if (method, path) == ("post", "/auth/session"):
+            if body.get("password") == password:
+                state["session"] = True
+                return _Answer(200, {"token": token})
+            return _Answer(401, {"error": "Wrong password.",
+                                 "code": "bad_password"})
+        gated = {("post", "/transactions"): _Answer(201, {"id": 1}),
+                 ("get", "/transactions"): _Answer(200, []),
+                 ("get", "/stats"): _Answer(200, {}),
+                 ("get", "/export"): _Answer(200, [])}
+        if (method, path) in gated:
+            return gated[(method, path)] if state["session"] \
+                else _held_session()
+        return None
+
+    def rows(*names):
+        return [{"asset_number": n, "serial_number": "",
+                 "asset_type": "Laptop", "asset_model": "",
+                 "team_member": "Brian Dawson", "direction": "Out Store",
+                 "notes": "", "storekeeper": "Storekeeper User"} for n in names]
+
+    def forget_files():
+        for path in (SK.SESSION_PATH, SK.BUFFER_PATH, SK.SEEN_REJECTIONS_PATH):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    class _MB(object):
+        def __init__(self):
+            self.said = []
+
+        def __getattr__(self, name):
+            return lambda title, msg=None, **k: self.said.append(
+                (name, title, str(msg)))
+
+    real = (SK.api, C.api, SB.api, SE.api, SK.messagebox, SB.messagebox,
+            SK.lookup_asset)
+    root = None
+    try:
+        forget_files()
+        root = tk.Tk()
+        root.geometry("1360x830+0+0")
+        app = SK.StorekeeperApp(root)
+        root.update_idletasks()
+        root.update()
+        mb = _MB()
+        SK.messagebox = SB.messagebox = mb
+        SK.api = C.api = SB.api = SE.api = wire
+        wire.answer = server
+        real_notice = app._notice
+        app._notice = lambda level, title, lines: (
+            shown.append(title), real_notice(level, title, lines))[1]
+        SK.lookup_asset = lambda *a, **k: _Answer(200, {
+            "found": True, "asset_number": "IT-0001", "serial_number": "",
+            "asset_type": "Laptop"})
+        # What the tick would do on the other side of the dialog: flush.
+        replays = []
+
+        def tick():
+            replays.append(1)
+            app._flush_buffer()
+        app._start_tick = tick
+        C.session_save(SK.SESSION_PATH, token)       # a session since revoked
+
+        # -- a Submit the server will not take without a session ------------
+        app.asset_types = ["Laptop"]
+        app.v_asset_no.delete(0, "end")
+        app.v_asset_no.insert(0, "IT-0001")
+        app.v_serial.delete(0, "end")
+        app.v_member.set("Brian Dawson")
+        app.v_direction.set("Out Store")
+        app._submit()
+        root.update()
+        eq("a refused Submit is buffered, not dropped",
+           [r["asset_number"] for r in app._buffer_load()], ["IT-0001"])
+        eq("  and is not shown as an error or as saved offline - the dialog "
+           "is what says it", mb.said, [])
+        eq("  and the token the server would not take is gone",
+           os.path.exists(SK.SESSION_PATH), False)
+        eq("  and Admin required opens", len(_admin_dialogs(tk, root)), 1)
+        with C._log_lock:
+            logged = [e for e in C._log_queue
+                      if e["event"] == "transaction.buffered"]
+        eq("  and the entry says why it was held, naming no token",
+           [e["detail"].endswith("Admin required") for e in logged][-1:],
+           [True])
+        close(root, _admin_dialogs(tk, root))
+        root.update()
+
+        # -- a flush against it: one attempt, every row kept, in order -------
+        app._buffer_save(rows("AM-1", "AM-2", "AM-3"))
+        wire.reset()
+        del shown[:]
+        app._session_asked = True        # this episode has been asked
+        app._flush_buffer()
+        root.update()
+        eq("a flush is one attempt against a server wanting a session",
+           len(wire.sent("post", "/transactions")), 1)
+        eq("  with every row kept, in the order it was queued",
+           [r["asset_number"] for r in app._buffer_load()],
+           ["AM-1", "AM-2", "AM-3"])
+        eq("  and nothing shown as refused", shown, [])
+        eq("  and the dialog not reopened every tick",
+           len(_admin_dialogs(tk, root)), 0)
+
+        # The 401 that is not this one is still the refusal it always was.
+        real_server = wire.answer
+        wire.answer = lambda m, p, b: (
+            _Answer(401, {"error": "Not allowed."})
+            if (m, p) == ("post", "/transactions") else real_server(m, p, b))
+        app._buffer_save(rows("AM-9"))
+        app._flush_buffer()
+        eq("a 401 with no session_required code is a refusal, and is dropped",
+           app._buffer_load(), [])
+        wire.answer = real_server
+
+        # -- a refused read opens it too: the history, or the counts alone ---
+        app._session_asked = False
+        wire.reset()
+        app._fetch_history()
+        root.update()
+        eq("a refused history read opens Admin required",
+           len(_admin_dialogs(tk, root)), 1)
+        close(root, _admin_dialogs(tk, root))
+        app._session_asked = False
+        wire.answer = lambda m, p, b: (
+            _Answer(200, []) if (m, p) == ("get", "/transactions")
+            else real_server(m, p, b))
+        app._fetch_history()
+        root.update()
+        eq("  and so does a refused count with the history served",
+           len(_admin_dialogs(tk, root)), 1)
+        close(root, _admin_dialogs(tk, root))
+        wire.answer = real_server
+
+        # -- the Bulk window holds its rows the same way ---------------------
+        app._buffer_save([])
+        app._session_asked = False
+        app._bulk.open()
+        root.update()
+        app._bulk._bulk_queue[:] = [
+            {"asset_number": n, "serial_number": "", "asset_type": "Laptop",
+             "asset_model": "", "scanned": n, "known": True}
+            for n in ("BK-1", "BK-2")]
+        app._bulk._bulk_member.set("Brian Dawson")
+        app._bulk._bulk_direction.set("Out Store")
+        del mb.said[:]
+        app._bulk._bulk_submit_all()
+        root.update()
+        eq("a Bulk submit refused for a session buffers every row",
+           [r["asset_number"] for r in app._buffer_load()], ["BK-1", "BK-2"])
+        eq("  takes them out of the list, so a second click cannot send them "
+           "twice", app._bulk._bulk_queue, [])
+        eq("  says an Admin is needed in its summary",
+           any("Admin required" in m for _k, _t, m in mb.said), True)
+        eq("  and opens the dialog", len(_admin_dialogs(tk, root)), 1)
+
+        # -- an Admin opens the session, and what was held goes once ---------
+        app._buffer_save(rows("AM-1", "AM-2") + app._buffer_load())
+        dlg = _admin_dialogs(tk, root)[0]
+        wire.reset()
+        del replays[:]
+        _type_and_open(tk, dlg, password)
+        _turn_until(root, lambda: not dlg.winfo_exists())
+        eq("the admin password opens it and the held rows are replayed once",
+           (state["session"], len(replays), app._buffer_load()),
+           (True, 1, []))
+        eq("  each row sent once, all with the new session",
+           (len(wire.sent("post", "/transactions")),
+            set(wire.sent("post", "/transactions"))),
+           (4, {"Bearer %s" % token}))
+        app._flush_buffer()
+        eq("  and a flush after that has nothing left to send",
+           len(wire.sent("post", "/transactions")), 4)
+
+        # -- a first run with no session baselines nothing, and says so -------
+        os.path.exists(SK.SEEN_REJECTIONS_PATH) and os.remove(
+            SK.SEEN_REJECTIONS_PATH)
+        state["session"] = False
+        app._session_asked = True
+        app._seen_rejected = set()
+        app._init_seen_rejected()
+        eq("a first run refused its baseline writes none, so a later run "
+           "asks again", os.path.exists(SK.SEEN_REJECTIONS_PATH), False)
+        state["session"] = True
+        app._note_rejections([
+            {"id": 7, "rejected": 1, "asset_number": "OLD-1"},
+            {"id": 8, "rejected": 0, "asset_number": "OLD-2"}])
+        eq("  and the first history after it is the baseline: what was "
+           "already rejected is not announced",
+           (sorted(app._seen_rejected),
+            [t for t in shown if "rejected a transaction" in t]), ([7], []))
+    finally:
+        (SK.api, C.api, SB.api, SE.api, SK.messagebox, SB.messagebox,
+         SK.lookup_asset) = real
+        if root is not None:
+            close(root, [])
+            quiesce(root)
+        forget_files()
+
+
+def check_a_bulk_row_the_server_could_not_check_is_sent():
+    """A Bulk row scanned while the lookup could not be asked is sent (#312).
+
+    Scanned with the server unreachable, the row was queued with the same
+    ``known: False`` as a row the sheet refused. The scan line said it could
+    not be checked, the count line said it was not in the lookup sheet, and
+    Submit sent only known rows - so the row was never sent and never written
+    to pending_buffer.json, the one movement #95 had not made durable.
+
+    Driven rather than read: the scan goes through the window's own lookup
+    thread against a lookup that raises, and both submits go through
+    `_bulk_submit_all` against a stubbed `api`. The negative half is a row the
+    sheet did refuse, scanned beside it, which must still be kept and reported
+    rather than sent - so this cannot pass by sending every row it holds.
+    """
+    head("a bulk row the server could not check is sent")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import requests
+
+    class _MB(object):
+        def __init__(self):
+            self.said = []
+
+        def showinfo(self, title, msg=None, **kw):
+            self.said.append(msg)
+
+        def showerror(self, title, msg=None, **kw):
+            self.said.append(msg)
+
+        def showwarning(self, title, msg=None, **kw):
+            self.said.append(msg)
+
+    class _Answer(object):
+        def __init__(self, status, payload=None):
+            self.status_code, self._payload = status, (payload or {})
+            self.ok = status < 400
+
+        def json(self):
+            return self._payload
+
+    class _Inline(object):
+        """The lookup thread, run on this thread: outside mainloop() Tk
+        refuses an after() from any other one."""
+        class Thread(object):
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+    real = (SB.messagebox, SB.api, SB.lookup_asset, SB.threading)
+    root = None
+    try:
+        root = tk.Tk()
+        root.geometry("1360x830+0+0")
+        app = SK.StorekeeperApp(root)
+        root.update_idletasks()
+        root.update()
+        app._bulk.open()
+        root.update_idletasks()
+        root.update()
+        bulk = app._bulk
+
+        def scan_unreachable(val):
+            def lookup(*_a, **_k):
+                raise requests.exceptions.ConnectionError("no server")
+            SB.lookup_asset, SB.threading = lookup, _Inline
+            before = len(bulk._bulk_queue)
+            bulk._bulk_entry.delete(0, "end")
+            bulk._bulk_entry.insert(0, val)
+            bulk._bulk_add_from_entry()
+            pump_until(root, lambda: len(bulk._bulk_queue) > before)
+
+        def submit(stub):
+            if os.path.exists(SK.BUFFER_PATH):
+                os.remove(SK.BUFFER_PATH)
+            mb = _MB()
+            bulk._bulk_member.set("Brian Dawson")
+            bulk._bulk_direction.set("Out Store")
+            SB.messagebox, SB.api = mb, stub
+            try:
+                bulk._bulk_submit_all()
+            finally:
+                SB.messagebox = real[0]
+            root.update_idletasks()
+            root.update()
+            return app._buffer_load(), " ".join(str(s) for s in mb.said)
+
+        # -- the scan: unchecked, and the count line says so ------------------
+        bulk._bulk_queue[:] = [
+            {"asset_number": "XX-0", "serial_number": "", "asset_type": "",
+             "asset_model": "", "scanned": "XX-0", "known": False}]
+        scan_unreachable("AM-1")
+        row = bulk._bulk_queue[-1]
+        eq("a row scanned with the lookup unreachable is unchecked",
+           (row["asset_number"], row["known"], row.get("unchecked")),
+           ("AM-1", False, True))
+        eq("  and drawn as such in the list",
+           [bulk._bulk_tree.item(i, "tags")[0]
+            for i in bulk._bulk_tree.get_children()],
+           ["unknown", "unchecked"])
+        line = bulk._bulk_count_lbl.cget("text")
+        if ("1 not checked" in line and "unreachable" in line
+                and "1 not in the lookup sheet" in line):
+            ok("the count line counts it on its own: %r" % line)
+        else:
+            bad("the count line does not count the unchecked row on its "
+                "own: %r" % line)
+        eq("  and the Submit button counts it",
+           bulk._btn_submit_all.full, "Submit 1")
+
+        # -- Submit with the server still down: buffered -----------------------
+        def unreachable(*_a, **_k):
+            raise requests.exceptions.ConnectionError("no server")
+
+        held, told = submit(unreachable)
+        eq("Submit with the server down buffers the unchecked row",
+           [r.get("asset_number") for r in held], ["AM-1"])
+        eq("  and leaves only the row the sheet refused in the list",
+           [i["asset_number"] for i in bulk._bulk_queue], ["XX-0"])
+        if "saved offline" in told:
+            ok("and the report says it was saved offline")
+        else:
+            bad("the report does not say the row was saved: %r" % told[:200])
+
+        # -- Submit with the server up: sent ------------------------------------
+        scan_unreachable("AM-2")
+        posted = []
+
+        def up(_method, url, *_a, **kw):
+            posted.append((url.rsplit("/", 1)[-1],
+                           (kw.get("json") or {}).get("asset_number")))
+            return _Answer(201, {"id": 1})
+
+        held, told = submit(up)
+        eq("Submit with the server up sends the unchecked row, and only it",
+           posted, [("transactions", "AM-2")])
+        eq("  buffers nothing", held, [])
+        eq("  and keeps only the row the sheet refused",
+           [i["asset_number"] for i in bulk._bulk_queue], ["XX-0"])
+    finally:
+        SB.messagebox, SB.api, SB.lookup_asset, SB.threading = real
+        if root is not None:
+            close(root, [])
+            quiesce(root)
+        if os.path.exists(SK.BUFFER_PATH):
+            os.remove(SK.BUFFER_PATH)

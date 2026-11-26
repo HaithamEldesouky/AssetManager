@@ -82,8 +82,8 @@ address visibly a claim made over the network.
 | event | level | what happened |
 |---|---|---|
 | `transaction.created` | `info` | A movement was recorded, through `_create_transaction`. |
-| `transaction.confirmed` | `info` | The Engineer confirmed it. Carries `data` (#282): `{"origin": "desktop", "engineer": <the Engineer the Transaction names>}`, the Origin the server chose from the route. |
-| `transaction.rejected` | `warn` | The Engineer denied the movement, with their reason. Carries `data` (#282): `{"origin": "desktop", "engineer": <the Engineer the Transaction names>}`. |
+| `transaction.confirmed` | `info` | The Engineer confirmed it. Carries `data` (#282): `{"origin": "desktop" or "mobile", "engineer": <the Engineer the Transaction names>}`, the Origin the server chose from the route. From the phone (#286) the entry also has the Engineer as its actor, the session being the one fact about who it was that a desktop caller lacks. |
+| `transaction.rejected` | `warn` | The Engineer denied the movement, with their reason. Carries `data` (#282): `{"origin": "desktop" or "mobile", "engineer": <the Engineer the Transaction names>}`; from the phone (#286) the Engineer is also the actor. |
 | `transaction.cancelled` | `warn` | Whoever recorded it says the movement never happened. |
 | `transaction.modified` | `warn` | A Pending Transaction was corrected, naming which credential asked, and what changed: one line of `field: "old" -> "new"` per field that actually moved, the values cut to 60 characters each and the fields that did not fit counted rather than dropped in silence. Carries `data` (#246/071): `{"changes": [[field, old, new], ...], "dropped": n}`, the same fields and count `detail`'s line names, structured - which is what `_log_diff` reads for the correction popup instead of re-parsing that line, falling back to the parse only for a row this ticket predates. |
 | `transaction.deleted` | `warn` | Rows were deleted. The rows are what stops existing, so this entry is the whole record of the act. |
@@ -129,6 +129,31 @@ address visibly a claim made over the network.
 | `member.password_changed` | `info` | The Engineer replaced their own. |
 | `members.name_collision` | `warn` | `init_db()` met two names differing only in case and started anyway. |
 
+### The Mobile Notifier
+
+| event | level | what happened |
+|---|---|---|
+| `mobile.login` | `info` | An Engineer signed in on a phone, naming its model and whether the Own Password was Temporary. |
+| `mobile.login_failed` | `warn` | A sign-in was refused: the Own Password was wrong, or the name is no Engineer. |
+| `mobile.locked` | `warn` | The fifth wrong password inside 15 minutes locked that Engineer out of phone sign-in and desktop logon for 15. One count per Engineer, whichever device was guessing; the admin password is never counted. |
+| `mobile.logout` | `info` | The Engineer ended one session from the phone. |
+| `mobile.revoked` | `warn` | Every Mobile Session and Desktop Session an Engineer held was ended - their Own Password was replaced, an Admin set a Temporary one or cleared it, the Engineer was removed, or the Admin revoked them - naming how many and why. Also one session alone, from the Revoke on its own line in Manage Users (#296). Written only where there was a session to end. One event for both origins (ADR-0026) rather than a `desktop.revoked` beside it, because the ending is one act on one table. |
+
+### The desktop Notifier's logon
+
+| event | level | what happened |
+|---|---|---|
+| `desktop.login` | `info` | An Engineer was logged on at a desktop Notifier and issued a Desktop Session, naming the Client and, where it was the admin password that opened it, saying so - the actor is then `Admin`. |
+| `desktop.login_failed` | `warn` | A logon was refused: neither the Own Password nor the admin password matched, or the name is no Engineer. |
+| `desktop.logout` | `info` | The Engineer logged off, ending that Desktop Session. |
+
+### The Storekeeper Session
+
+| event | level | what happened |
+|---|---|---|
+| `storekeeper_session.opened` | `info` | The Admin opened the Storekeeper Session with the admin password, naming the Client it was opened at and whether it ended the one before - one is held at a time (ADR-0027). The actor is always `Admin`. |
+| `storekeeper_session.revoked` | `warn` | The Admin revoked the Storekeeper Session. Written only where there was one to end; a new one replacing it is recorded in `storekeeper_session.opened` instead. |
+
 ### The network, remotely
 
 | event | level | what happened |
@@ -147,7 +172,7 @@ address visibly a claim made over the network.
 | `cert.pushed` | `warn` | `trust_cert` was queued for one Client, naming the staged fingerprint. |
 | `cert.cutover` | `warn` | The staged pair became the live pair — written **before** anything moved, naming both fingerprints and how many installations are behind. Carries `data` (#246/071): `{"from": <live fingerprint or "(none)">, "to": <staged fingerprint>, "behind": n, "total": n}`, and the phrase templates all four. |
 | `cert.cutover_failed` | `error` | It did not. |
-| `cert.expiry_warning` | `warn` | The live certificate's `not_valid_after` is `CERT_WARN_DAYS` (30) or fewer days out. Written once a day from `_cert_expiry_loop` (#273) while it stays in that band; it only warns - staging and cutting over stay a deliberate act (ADR-0020). |
+| `cert.expiry_warning` | `warn` | The live certificate's `not_valid_after` is `CERT_WARN_DAYS` (30) or fewer days out. Written once a day from `_cert_expiry_check` (#273) while it stays in that band; it only warns - staging and cutting over stay a deliberate act (ADR-0020). |
 | `cert.expiry_critical` | `error` | The same reading, `CERT_ERROR_DAYS` (7) or fewer days out, in place of the warning rather than beside it. |
 
 ### Backup, restore and maintenance
@@ -252,7 +277,7 @@ installation going red in Connected Clients.
 |---|---|---|
 | `transaction.submitted` | `info` | One Transaction reached the server, from the form or from Bulk submit alike. |
 | `transaction.refused` | `warn` | The server turned one down. For a bulk row this is the only durable record it was attempted. |
-| `transaction.buffered` | `warn` | The server could not be reached, so the movement is in `pending_buffer.json` waiting to be flushed. |
+| `transaction.buffered` | `warn` | The server could not be reached, was holding writes, or wanted a Storekeeper Session this machine lacks (the detail ends `Admin required`, ADR-0027), so the movement is in `pending_buffer.json` waiting to be flushed. |
 | `asset.proposed` | `warn` | An asset was proposed for an Admin to approve. |
 | `asset.propose_refused` | `warn` | The server refused the proposal, in its own words. |
 | `asset.propose_failed` | `warn` | It could not be asked at all. **A proposal is a question and is never queued.** |

@@ -59,27 +59,25 @@ def check_auto_accept_is_still_hourly():
     """
     head("Auto-Accept is still applied hourly")
     tree = ast.parse(SRC_ALL)
+    # Since #320 the loop is `_every`, shared by all five background jobs:
+    # it has to call its step and sleep after, or none of them runs.
     loop = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
-                 and n.name == "_auto_accept_stale_pending"), None)
+                 and n.name == "_every"), None)
     if loop is None:
-        bad("_auto_accept_stale_pending is gone")
+        bad("_every is gone")
         return
-    seg = ast.get_source_segment(SRC_ALL, loop) or ""
-    if "_auto_accept_pass(" in seg:
-        ok("the hourly loop calls the pass")
+    seg = ast.unparse(loop)
+    if "fn()" in seg and "time.sleep(secs)" in seg:
+        ok("the shared loop calls its step and sleeps")
     else:
-        bad("the hourly loop no longer calls _auto_accept_pass")
-    if "3600" in seg:
-        ok("it still re-checks hourly")
-    else:
-        bad("the hourly cadence is gone")
+        bad("_every no longer calls its step and sleeps")
     starter = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
                     and n.name == "_start_background_jobs"), None)
-    seg = ast.get_source_segment(SRC_ALL, starter) if starter else ""
-    if starter and "_auto_accept_stale_pending" in seg:
-        ok("the job is still started")
+    seg = ast.unparse(starter) if starter else ""
+    if "target=_every, args=(3600, _auto_accept_pass)" in seg:
+        ok("the pass is still started, hourly")
     else:
-        bad("nothing starts the Auto-Accept job")
+        bad("nothing starts the Auto-Accept pass hourly")
 
 
 def check_an_auto_accept_pass_writes_an_auto_origin():

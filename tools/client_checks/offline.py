@@ -487,8 +487,8 @@ def check_a_flush_asks_an_unreachable_server_once():
         # saying it is taking no writes at all - so it has already answered
         # for every row behind this one, exactly as a transport failure has.
         # Left to the branch above, a ten-minute restore would be forty POSTs
-        # per fifteen-second tick on the Tk thread, which is the frozen window
-        # this group exists to keep away, reached through a different door.
+        # per fifteen-second tick, which is the run this group exists to
+        # bound, reached through a different door.
         held = _Answer(503, {"code": "maintenance",
                              "error": "The server is busy with a restore."})
         left = flush(rows, [held] * 5)
@@ -930,6 +930,65 @@ def check_a_bulk_row_the_server_never_answered_is_buffered():
            [i["asset_number"] for i in app._bulk._bulk_queue], ["AM-9"])
     finally:
         SB.messagebox, SB.api = real_mb, real_api
+        if root is not None:
+            close(root, [])
+            quiesce(root)
+        if os.path.exists(SK.BUFFER_PATH):
+            os.remove(SK.BUFFER_PATH)
+
+
+def check_a_row_queued_while_the_buffer_flushes_is_kept():
+    """A Transaction queued while a flush is out is still queued after it.
+
+    The flush runs on the background tick's worker and _buffer_add on the Tk
+    thread, and the flush does not hold the buffer across its POSTs - a submit
+    must not wait on the network. So the file can grow while they are out, and
+    a flush that wrote back only what it had left of the rows it read would
+    drop the new one: a movement the storekeeper was told would be sent, gone
+    without a word. Driven by queueing the row from inside the first POST,
+    which is the interleaving; the rows the flush did send are asserted gone
+    beside it, so this cannot pass on a flush that sends nothing.
+    """
+    head("a row queued while the Storekeeper's buffer flushes is kept")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    class _Answer(object):
+        def __init__(self, status, body=None):
+            self.status_code, self._body = status, (body or {})
+
+        def json(self):
+            return self._body
+
+    def row(aid):
+        return {"asset_number": aid, "serial_number": "",
+                "asset_type": "Laptop", "team_member": "Brian Dawson",
+                "direction": "Out Store", "notes": "",
+                "storekeeper": "Storekeeper User"}
+
+    real_api = SK.api
+    root = None
+    try:
+        root = tk.Tk()
+        root.geometry("1360x830+0+0")
+        app = SK.StorekeeperApp(root)
+        root.update_idletasks()
+        late = []
+
+        def answer(_method, _url, *_a, **_kw):
+            if not late:
+                late.append(1)
+                app._buffer_add(row("AM-LATE"))
+            return _Answer(201, {"id": 1})
+        SK.api = answer
+
+        app._buffer_save([row("AM-1"), row("AM-2")])
+        app._flush_buffer()
+        eq("a row queued while the flush was out is still queued, and only it",
+           [r["asset_number"] for r in app._buffer_load()], ["AM-LATE"])
+    finally:
+        SK.api = real_api
         if root is not None:
             close(root, [])
             quiesce(root)

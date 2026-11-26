@@ -316,7 +316,7 @@ def check_the_sync_credential_is_never_written_where_it_can_be_read():
     _V().visit(tree)
     # `bind` is where the path arrives, not a reader of the file: #225
     # moved these three into `server_sync.py` and `SYNC_SECRET_PATH` is one
-    # of the fifteen names `server.py` hands over, so the assignment inside
+    # of the seven names `server.py` hands over (fifteen before #319), so the assignment inside
     # that signature is a mention and not a touch. Subtracted by name rather
     # than widened into the wanted set, which would stop this answering the
     # question it asks.
@@ -428,9 +428,13 @@ def check_the_sync_writes_through_the_one_writer_and_never_deletes():
     # else would report that the scheduler had stopped being started - the same
     # reason the Auto-Accept job is asserted as a source check.
     eq("the scheduled run is started with the other background jobs",
-       "_sync_loop" in src_of("_start_background_jobs"), True)
+       "_sync_tick" in src_of("_start_background_jobs"), True)
     eq("  and it re-reads the interval rather than sleeping on it",
-       "_sync_cfg()" in src_of("_sync_loop"), True)
+       "_sync_cfg()" in src_of("_sync_tick"), True)
+    # The seed moved with the loop (#320): once, before the thread starts.
+    eq("  and a just-started server waits one interval before its first",
+       '_sync_state["last"] = time.time()'
+       in src_of("_start_background_jobs"), True)
 
     # No mail code in here at all: a run reaches a mailbox through 031's rules
     # on the sync.* events, which is the whole of this feature's dependency on
@@ -500,7 +504,7 @@ def check_the_last_run_is_derived_from_the_log():
     # the interval counts from. It was the loop's own stamp alone, so Run now
     # a minute before the interval elapsed was answered by a scheduled run a
     # minute later - a second fetch of the same list, which is the thing
-    # _sync_loop's docstring says the wait after a boot exists to avoid. The
+    # _sync_tick's docstring says the wait after a boot exists to avoid. The
     # interval is stated here rather than left to the default, since what is
     # being asserted is measured against it.
     M._save_server_cfg(sync_interval_mins=60)

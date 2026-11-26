@@ -292,7 +292,7 @@ def check_the_installer_never_names_itself_as_the_python():
 
     `sys` is replaced on the installer module rather than on the interpreter:
     frozen is a fact about the process, and setting it for real would answer
-    for _ssl_cert_source, _payload_root and _bundled_path at the same time.
+    for _ssl_cert_source and _payload_root at the same time.
     The Python it is handed is a path that does not exist, so what comes back
     is the answer rather than whatever sits beside a real install.
     """

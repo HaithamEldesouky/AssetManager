@@ -2,18 +2,20 @@
 
 **Type:** feature · **Depends on:** 106 · **Issue:** [#283](https://github.com/HaithamEldesouky/AssetManager/issues/283)
 
+Part of the Mobile Notifier (ADR-0023). Tickets 106-117.
+
 ## Finding
 
 After 106 every newly decided Transaction carries `origin` on the wire, but no
-window reads it. The requirement is that an Auto-Approved or Auto-Accepted answer
-is visible as such wherever a decided Transaction is read.
+window reads it. The user's requirement is that an answer given on the phone is
+visible on the desktop as "mobile".
 
 ## Scope
 
 Show the Origin beside the state wherever a decided Transaction is read:
 
 - Notifier (`notifier_app.py`): the history view and the Dashboard - e.g.
-  `Confirmed (auto)`.
+  `Confirmed (mobile)`, `Rejected (mobile)`, `Confirmed (auto)`.
 - Server GUI: Manage Records (`gui_records.py`) - a state column suffix or an
   Origin column, whichever matches how that table already shows state.
 - `desktop` and NULL show no suffix: the label exists to mark the unusual case.
@@ -28,7 +30,7 @@ Show the Origin beside the state wherever a decided Transaction is read:
 
 ## Coverage
 
-Client suite: a row with `origin: "auto"` renders the suffix; a row with no
+Client suite: a row with `origin: "mobile"` renders the suffix; a row with no
 `origin` key renders as before. Server suite if Manage Records has a check.
 
 ## Cascade
@@ -48,5 +50,5 @@ Client suite: a row with `origin: "auto"` renders the suffix; a row with no
 
 ## Done when
 
-A Transaction with Origin `auto` reads as such in the Notifier
+A Transaction answered with Origin `mobile` reads as such in the Notifier
 history, the Dashboard and Manage Records.

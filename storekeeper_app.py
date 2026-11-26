@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import requests, json, os, sys, threading, webbrowser
 import client_update
+from collections import Counter
 from datetime import datetime, date, timedelta
 
 # Wire layer shared with the Notifier and the installer - see common.py.
@@ -25,18 +26,18 @@ import storekeeper_bulk
 # storekeeper_propose.ProposeDialogs. It reaches back through bind().
 import storekeeper_propose
 from common import (api, resolve_server_url, sync_server_cert, MAX_LATER,
-                    TEAM_MEMBERS, _ver_tuple, _load_update_state,
-                    _save_update_state, checkin, forget_client_id, obey,
+                    TEAM_MEMBERS, ver_tuple, load_update_state,
+                    save_update_state, checkin, forget_client_id, obey,
                     trust_next_cert, verify_admin_password, log_event,
                     ship_log, cached_asset_types, fetch_asset_types,
-                    lookup_asset, report_update_result, _has_client_package,
-                    _mark, origin_suffix)
+                    lookup_asset, report_update_result, has_client_package,
+                    header_badge, origin_suffix, fetch_members)
 # The window kit shared with the Notifier and the Server GUI: the two palette
 # tables, the live retint, and the button row that lays itself out against the
 # width it actually has. See ui_kit.py.
 import ui_kit
 
-APP_VERSION = "2.10.1"   # compared against the server's /version to offer updates
+APP_VERSION = "2.13.2"   # compared against the server's /version to offer updates
 
 # What this app is called on the wire, to /version's client_packages and to
 # /download/client/<key>. The same word names the zip tools/bundle-client.ps1
@@ -59,6 +60,12 @@ SEEN_REJECTIONS_PATH = os.path.join(BASE_DIR, "seen_rejections.json")
 # this app has been closed and reopened, and a decision shown twice is as
 # bad as one never shown.
 SEEN_PROPOSALS_PATH = os.path.join(BASE_DIR, "seen_proposals.json")
+# The Storekeeper Session the Admin opened at this machine (ADR-0027): the token
+# this app records, reads and exports with. Encrypted with DPAPI at current-user
+# scope, in a file of its own, for the reason the Notifier's Desktop Session is -
+# config.json sits where another local account may read it. Never in
+# config.json and never in a log line.
+SESSION_PATH = os.path.join(BASE_DIR, "storekeeper_session.dat")
 
 DEFAULT_CFG = {
     "server_url": "https://asset-server:8081",
@@ -103,6 +110,19 @@ def sk_actor():
     name beside an Engineer's.
     """
     return "%s (Storekeeper)" % _sk_name
+
+
+def session_header():
+    """`Authorization: Bearer` where a Storekeeper Session is held, else nothing.
+
+    On `POST /transactions`, `GET /transactions`, `/export` and `/stats` and
+    on no other route (ADR-0027): the token is added by the caller of those
+    four and not in `common.api`, which every route passes through. Public,
+    unlike the Notifier's, because the Bulk window and the Export dialog read it
+    as `S.session_header` the way they read `sk_actor`.
+    """
+    return common.session_header(SESSION_PATH)
+
 
 def load_config():
     """This app's config.json, read over DEFAULT_CFG - see common.load_config.
@@ -242,6 +262,12 @@ class StorekeeperApp:
         self._sort_col  = None
         self._sort_rev       = False
         self._lookup_after_id = None   # pending debounce call id
+        self._search_after_id = None   # pending search-box redraw
+        # One background tick at a time: a second worker flushing the same
+        # buffer would send its rows twice. And the buffer itself is shared by
+        # the Tk thread, which appends, and the tick's worker, which drains.
+        self._tick_busy       = False
+        self._buffer_lock     = threading.Lock()
         self._bulk            = storekeeper_bulk.BulkWindow(self)  # and its queue
         self._propose         = storekeeper_propose.ProposeDialogs(self)
         self._resolved_model  = ""     # asset_model from the lookup, submitted as-is
@@ -251,6 +277,16 @@ class StorekeeperApp:
         # ten minutes is one line in the log rather than one every fifteen
         # seconds. Cleared the moment the server takes a write again.
         self._held_said       = ""    # the server's words, last time it held
+        # Whether "Admin required" has been put up for the session this run
+        # lacks. Once per run, and once more for each session lost: a dialog
+        # reopened on every fifteen-second tick that is refused would be a
+        # window nobody can work behind. A refused Submit is the one thing
+        # that asks again, being the Storekeeper's own act.
+        self._session_asked   = False
+        # True when the first heartbeat of this run could not baseline the
+        # rejections already on the server (`_init_seen_rejected`), because
+        # /export wanted a session this app did not yet hold.
+        self._seen_unbased    = False
         self._members         = list(TEAM_MEMBERS)  # populated from server
         self.asset_types      = cached_asset_types()  # last real answer, or the fallback
         self._seen_rejected   = set()  # rejection ids already shown to storekeeper
@@ -387,11 +423,11 @@ class StorekeeperApp:
                 return
             data   = r.json()
             latest = data.get("latest", "")
-            if not latest or _ver_tuple(latest) <= _ver_tuple(APP_VERSION):
+            if not latest or ver_tuple(latest) <= ver_tuple(APP_VERSION):
                 return
             dl  = data.get("download_path", "")
             url = f"{self.server_url}{dl}" if dl else ""
-            pkg = _has_client_package(data, UPDATE_APP_KEY)
+            pkg = has_client_package(data, UPDATE_APP_KEY)
             self.root.after(0, lambda: self._prompt_update(latest, url, pkg))
         except Exception:
             pass
@@ -406,9 +442,9 @@ class StorekeeperApp:
                         "Check for Updates", f"Server returned {r.status_code}."))
                     return
                 d = r.json(); latest = d.get("latest", "")
-                if latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION):
+                if latest and ver_tuple(latest) > ver_tuple(APP_VERSION):
                     dl = d.get("download_path", ""); url = f"{self.server_url}{dl}" if dl else ""
-                    pkg = _has_client_package(d, UPDATE_APP_KEY)
+                    pkg = has_client_package(d, UPDATE_APP_KEY)
                     self.root.after(0, lambda: self._prompt_update(latest, url, pkg, manual=True))
                 else:
                     self.root.after(0, lambda: messagebox.showinfo(
@@ -419,7 +455,7 @@ class StorekeeperApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _prompt_update(self, latest, url, has_pkg=False, manual=False):
-        st = _load_update_state()
+        st = load_update_state()
         count = st.get("count", 0) if st.get("version") == latest else 0
 
         # A server whose APP_VERSION is ahead of anything it actually holds
@@ -477,7 +513,7 @@ class StorekeeperApp:
             log_event("update.declined",
                       "%s postponed (%d of %d)"
                       % (latest, count + 1, MAX_LATER), actor=sk_actor())
-            _save_update_state({"version": latest, "count": count + 1})
+            save_update_state({"version": latest, "count": count + 1})
 
     def _apply_source_update(self, latest):
         """Download the published zip, then hand over to the applier and close.
@@ -519,7 +555,7 @@ class StorekeeperApp:
                     "Update", "The update could not be downloaded."))
                 return
             # The postpone counter goes with the version it was counting.
-            _save_update_state({})
+            save_update_state({})
             # `app.update` until #148, which is the same act under the name the
             # rest of the lifecycle is written in: this is the last thing this
             # process says, the applier takes over from here, and what became
@@ -575,7 +611,7 @@ class StorekeeperApp:
                 webbrowser.open(url)
             except Exception:
                 pass
-            _save_update_state({"version": latest, "count": MAX_LATER})
+            save_update_state({"version": latest, "count": MAX_LATER})
             self.root.after(400, self.root.destroy)
 
         tk.Button(foot, text=("⬇  Install Now" if has_pkg
@@ -635,7 +671,7 @@ class StorekeeperApp:
         bar = tk.Frame(self.root, bg=BG)
         bar.pack(fill="x", padx=26, pady=(18, 0))
 
-        _mark(bar, BG, ACCENT).pack(side="left")
+        header_badge(bar, BG, ACCENT).pack(side="left")
         tk.Label(bar, text="Asset Manager", bg=BG, fg=TEXT,
                  font=font("emph", size=14)).pack(side="left", padx=(11, 7))
         self.sk_lbl = tk.Label(bar, text="", bg=BG, fg=SUBTEXT,
@@ -1215,7 +1251,7 @@ class StorekeeperApp:
                                  bold=False, command=self._cancel_selected)
         self._paint_cancel_offer()
         self.v_search = tk.StringVar()
-        self.v_search.trace_add("write", lambda *_: self._apply_filters())
+        self.v_search.trace_add("write", lambda *_: self._schedule_filter())
         tk.Entry(row, textvariable=self.v_search, bg=INPUT_BG, fg=TEXT,
                  width=22, font=font("body"), relief="flat", bd=0,
                  insertbackground=ACCENT, highlightthickness=1,
@@ -1492,7 +1528,18 @@ class StorekeeperApp:
             "storekeeper":   _sk_name,
         }
         try:
-            r = api("post", f"{self.server_url}/transactions", json=payload)
+            r = api("post", f"{self.server_url}/transactions", json=payload,
+                    headers=session_header())
+            if common.held_for_session(r):
+                # Held, never dropped (ADR-0027): the movement has already
+                # happened and Storekeeper cannot fix this himself, so the record
+                # is owed and goes where an unreachable server's does. What he
+                # is told is on the dialog this opens, not here.
+                self._buffer_add(payload, "Admin required")
+                self._clear_form()
+                self._refresh_transactions()
+                self._session_refused(again=True)
+                return
             if common.held_for_maintenance(r):
                 # The server is up and is not taking writes (ADR-0018). The
                 # movement has already happened and the record is owed, so this
@@ -1556,22 +1603,25 @@ class StorekeeperApp:
 
     # ── Dynamic engineers ─────────────────────────────────────────────────────
     def _load_members(self):
-        """Fetch the engineer list from the server; fall back to the built-in list."""
+        """Fetch the engineer list from the server; keep the list held when it
+        cannot be reached."""
+        # An empty fallback: with the server unreachable the Storekeeper keeps
+        # the list it already holds, and repaints nothing, rather than taking
+        # TEAM_MEMBERS the way the Notifier and the installer do.
+        names = fetch_members(self.server_url, fallback=())
+        if not names:
+            return
         try:
-            r = api("get", f"{self.server_url}/members", timeout=5)
-            if r.ok:
-                names = [m["name"] for m in r.json()]
-                if names:
-                    self._members = names
-                    cur = self.v_member.get()
-                    self.v_member["values"] = names
-                    if cur in names:
-                        self.v_member.set(cur)
-                    if hasattr(self, "v_filter_member"):
-                        fcur = self.v_filter_member.get()
-                        self.v_filter_member["values"] = ["All"] + names
-                        if fcur not in (["All"] + names):
-                            self.v_filter_member.set("All")
+            self._members = names
+            cur = self.v_member.get()
+            self.v_member["values"] = names
+            if cur in names:
+                self.v_member.set(cur)
+            if hasattr(self, "v_filter_member"):
+                fcur = self.v_filter_member.get()
+                self.v_filter_member["values"] = ["All"] + names
+                if fcur not in (["All"] + names):
+                    self.v_filter_member.set("All")
         except Exception:
             pass
 
@@ -1716,8 +1766,12 @@ class StorekeeperApp:
         except Exception:
             pass
 
-    def _buffer_add(self, payload):
+    def _buffer_add(self, payload, why="server unreachable"):
         """Queue one Transaction for the next time the server answers.
+
+        `why` is the sentence the entry ends in: the server being unreachable
+        is the common reason and the default, and the other is that it asked
+        for a session this app lacks (ADR-0027).
 
         The System Log entry is written here rather than by whoever called,
         because this is the one place a Transaction is added to the buffer.
@@ -1733,15 +1787,16 @@ class StorekeeperApp:
         an hour was invisible in both.
         """
         log_event("transaction.buffered",
-                  "%s  %s  %s  ·  server unreachable"
+                  "%s  %s  %s  ·  %s"
                   % (payload.get("asset_number")
                      or payload.get("serial_number") or "",
                      payload.get("team_member") or "",
-                     payload.get("direction") or ""), level="warn",
+                     payload.get("direction") or "", why), level="warn",
                   actor=sk_actor())
-        items = self._buffer_load()
-        items.append(payload)
-        self._buffer_save(items)
+        with self._buffer_lock:
+            items = self._buffer_load()
+            items.append(payload)
+            self._buffer_save(items)
 
     def _buffer_offline_submit(self):
         """Queue the current form as a transaction to send when the server returns."""
@@ -1788,10 +1843,10 @@ class StorekeeperApp:
         it is also what stops it being shown twice, which is the answer
         seen_rejections.json gives for a rejection.
 
-        **One transport failure ends the run.** This loop is not on a worker -
-        the whole tick is an after() callback and runs straight through on the
-        Tk thread - so every second it spends is a second this window cannot
-        repaint in. Against a server that accepts and never answers, twenty
+        **One transport failure ends the run.** This loop was on the Tk thread
+        when this was written, so every second it spent was a second this
+        window could not repaint in; it is on the tick's worker now, where every
+        second it spends is a second no other tick can start. Against a server that accepts and never answers, twenty
         queued rows were twenty five-second timeouts: a hundred seconds of a
         frozen app per fifteen-second tick, and nineteen of those requests could
         not come back with anything the first had not already said, being the
@@ -1812,20 +1867,23 @@ class StorekeeperApp:
         `maintenance` 503 is the server saying it is taking no writes at all,
         so it has already answered for every row behind this one exactly as a
         transport failure has. Left to the general 5xx branch, a restore would
-        turn a forty-row buffer into forty POSTs on every fifteen-second tick,
-        on the Tk thread - the frozen window #99 landed to remove, reached
-        through a different door. The **code** is the discriminator and not the
+        turn a forty-row buffer into forty POSTs on every fifteen-second tick -
+        the run #99 landed to bound, reached through a different door. The **code** is the discriminator and not the
         status: a 503 without it is somebody's proxy answering about this
         request rather than the server answering about itself.
         """
-        items = self._buffer_load()
+        with self._buffer_lock:
+            items = self._buffer_load()
         if not items:
             return
         remaining, refused, sent = [], [], 0
         held = ""
+        needs_session = False
+        head = session_header()
         for i, payload in enumerate(items):
             try:
-                r = api("post", f"{self.server_url}/transactions", json=payload, timeout=5)
+                r = api("post", f"{self.server_url}/transactions", json=payload,
+                        timeout=5, headers=head)
             except Exception:
                 # Still offline, and that is now known about every row behind
                 # this one as well - so they are kept in the order they were
@@ -1842,6 +1900,16 @@ class StorekeeperApp:
                 remaining.extend(items[i:])
                 held = common.maintenance_notice(r)
                 break
+            if common.held_for_session(r):
+                # Before the 4xx branch below, which would read this as a row
+                # the server will always refuse and drop it: a 401 here is
+                # about this machine and not about the row, and every row
+                # behind it has been answered the same (ADR-0027). They stay,
+                # in order, until an Admin has opened a session.
+                remaining.extend(items[i:])
+                held = "Admin required: no Storekeeper Session"
+                needs_session = True
+                break
             if r.status_code in (201, 409):
                 sent += 1          # 409 = a matching pending already exists
             elif 400 <= r.status_code < 500:
@@ -1853,14 +1921,21 @@ class StorekeeperApp:
                                                 % r.status_code))
             else:
                 remaining.append(payload)   # a 5xx is the server, not the row
-        self._buffer_save(remaining)
+        # Not held across the POSTs above, since _buffer_add is the Tk
+        # thread's and a submit must not wait on the network. So the file may
+        # have grown while they were out; only appends happen, so what was
+        # added is past the rows this run read and is kept behind what is left
+        # of them, rather than written over.
+        with self._buffer_lock:
+            self._buffer_save(remaining + self._buffer_load()[len(items):])
         if sent:
             self._refresh_transactions()
         # Reported after the buffer is written, so a refusal that somehow
         # raised while being shown cannot leave the row queued to be refused
         # again on the next tick.
         for payload, why in refused:
-            self._notify_buffer_refused(payload, why)
+            self._on_tk(lambda p=payload, w=why:
+                        self._notify_buffer_refused(p, w))
         # Written once per hold rather than once per tick: the buffer is doing
         # exactly what it exists for and nothing has been lost, so what an
         # Admin reading the log needs is that this machine is holding rows and
@@ -1872,6 +1947,8 @@ class StorekeeperApp:
                       level="warn", actor=sk_actor())
         elif not held:
             self._held_said = ""
+        if needs_session:
+            self._session_refused()
 
     def _notify_buffer_refused(self, payload, why):
         """Say that a queued Transaction will never be sent, and why.
@@ -1902,6 +1979,164 @@ class StorekeeperApp:
              "It has been taken out of the offline buffer, so it will not be "
              "retried. Fix what the server named and record it again."])
 
+    # ── The Storekeeper Session (ADR-0027) ────────────────────────────────────
+    def _session_refused(self, again=False):
+        """The server wanted a session this app does not hold. Any thread.
+
+        A token held is one the server no longer knows - revoked at Connected
+        Clients, or replaced by a newer one - so it is dropped and this is a
+        new episode, which is asked once. A refusal with no token held is the
+        same episode continuing and is not asked again, `again` being the one
+        exception: a Submit the Storekeeper has just made is refused here.
+        """
+        had = bool(common.session_token(SESSION_PATH))
+        if had:
+            common.session_forget(SESSION_PATH)
+
+        def ask():
+            if had:
+                self._session_asked = False
+            self._admin_required(again)
+        try:
+            self.root.after(0, ask)
+        except Exception:
+            pass    # the window has gone
+
+    def _admin_required(self, again=False):
+        """Put up "Admin required", unless it has been this episode. Tk thread."""
+        if self._session_asked and not again:
+            return
+        self._session_asked = True
+        self._show_admin_required()
+
+    def _open_session(self, password):
+        """Ask the Asset Server for a Storekeeper Session and keep it: "" or
+        why it was not kept.
+
+        The admin password goes in this one request and is kept nowhere; what
+        comes back is the token, shown once, and it is written encrypted or not
+        at all. A server that predates ADR-0027 answers 404 or a refusal with
+        no `storekeeper` branch, which reads as "no" in its own words.
+        """
+        try:
+            r = api("post", f"{self.server_url}/auth/session",
+                    json={"storekeeper": True, "password": password,
+                          "client_id": common.client_id(self.cfg, save_config)})
+        except Exception as e:
+            return "Cannot reach the server: %s" % e
+        try:
+            body = r.json() or {}
+        except Exception:
+            body = {}
+        if r.ok and body.get("token"):
+            if not common.session_save(SESSION_PATH, body["token"]):
+                return ("Windows could not keep the session for this account, "
+                        "so none was opened.")
+            return ""
+        if r.status_code == 404:
+            return "This Asset Server does not open Storekeeper Sessions."
+        return body.get("error") or "Refused (%d)." % r.status_code
+
+    def _show_admin_required(self):
+        """The dialog that takes the admin password and opens the session.
+
+        Opened here and never by the installer, which runs elevated and may be
+        running as the Admin's own account - a token written there is one this
+        account cannot read (ADR-0027). Storekeeper is told an Admin is needed and
+        is not asked for a password he does not have, so Close is as plain as
+        Open, and nothing here grabs: this window opens over somebody scanning
+        (#193).
+        """
+        if ui_kit.raise_open("admin_required") is not None:
+            return
+        dlg = tk.Toplevel(self.root)
+        ui_kit.single(dlg, "admin_required")
+        dlg.title("Admin required")
+        dlg.configure(bg=BG)
+        dlg.resizable(True, False)
+        dlg.minsize(320, 205)
+        ui_kit.escape_closes(dlg)
+        opened = []
+
+        def closed(e):
+            # Said on the window as well: the dialog is gone and the buffer is
+            # filling, which is a thing the storekeeper can be told once.
+            if e.widget is dlg and not opened:
+                self._notice(
+                    "warn", "Admin required",
+                    ["This Storekeeper has no session with the Asset Server. "
+                     "What is recorded now is kept on this machine and is "
+                     "sent once an Admin has opened one."])
+        dlg.bind("<Destroy>", closed, add="+")
+
+        # From the bottom, before the form: see `_open_settings`.
+        foot = tk.Frame(dlg, bg=BG)
+        foot.pack(side="bottom", fill="x")
+
+        tk.Label(dlg, text="🔐  Admin required", bg=BG, fg=TEXT,
+                 font=font("section")).pack(pady=(16, 4), padx=20, anchor="w")
+        ui_kit.rewrap(tk.Label(
+            dlg, bg=BG, fg=SUBTEXT, font=font("body"), justify="left",
+            wraplength=320, anchor="w",
+            text="This Storekeeper has no session with the Asset Server. "
+                 "An Admin enters the admin password here, once. Until then "
+                 "what is recorded is kept on this machine and sent when it "
+                 "is open."), 40).pack(padx=20, fill="x")
+
+        frm = tk.Frame(dlg, bg=CARD2, padx=20, pady=14)
+        frm.pack(fill="x", padx=20, pady=10)
+        tk.Label(frm, text="Admin password", bg=CARD2, fg=SUBTEXT,
+                 font=font("body")).pack(anchor="w", pady=(0, 4))
+        pw_var = tk.StringVar()
+        pw_e = tk.Entry(frm, textvariable=pw_var, show="●", bg=INPUT_BG,
+                        fg=TEXT, relief="flat", font=font("label"),
+                        insertbackground=TEXT)
+        pw_e.pack(fill="x", ipady=8)
+        ui_kit.reveal(pw_e)
+        pw_e.focus_set()
+
+        err = tk.Label(dlg, text="", bg=BG, fg=DANGER, font=font("body"),
+                       wraplength=320, justify="left")
+        err.pack(pady=(0, 4))
+
+        go = tk.Button(foot, text="Open session", bg=ACCENT, fg="white",
+                       font=font("heading"), relief="flat", cursor="hand2",
+                       pady=9, activebackground=ACCENT2)
+
+        def finish(said):
+            if not dlg.winfo_exists():
+                return
+            go.config(state="normal")
+            if said:
+                err.config(text="\u2717  " + said)
+                return
+            opened.append(True)
+            self._session_asked = False
+            dlg.destroy()
+            # What was held goes now rather than at the next tick, through the
+            # one tick at a time: a second flush alongside it would send the
+            # buffer's rows twice.
+            self._start_tick()
+            self._refresh_transactions()
+
+        def open_it():
+            pw = pw_var.get()
+            if not pw:
+                err.config(text="\u2717  Enter the admin password.")
+                return
+            go.config(state="disabled")
+            err.config(text="")
+
+            def work():
+                said = self._open_session(pw)
+                self._on_tk(lambda: finish(said))
+            threading.Thread(target=work, daemon=True).start()
+
+        go.config(command=open_it)
+        go.pack(fill="x", padx=20, pady=(0, 12))
+        pw_e.bind("<Return>", lambda _e: open_it())
+        ui_kit.fit(dlg, 360)
+
     # ── Rejection notifications to the storekeeper ────────────────────────────
     def _seen_load(self):
         """Return the persisted set of acknowledged rejection ids, or None if no file yet."""
@@ -1930,7 +2165,16 @@ class StorekeeperApp:
         # First run (no file yet): mark all existing rejections as acknowledged so we
         # don't replay the whole history — only rejections from now on will notify.
         try:
-            r = api("get", f"{self.server_url}/export", timeout=5)
+            r = api("get", f"{self.server_url}/export", timeout=5,
+                    headers=session_header())
+            if common.held_for_session(r):
+                # Nothing is written, so a baseline of nothing is not what the
+                # next run reads: the first history this app does fetch, once
+                # an Admin has opened a session, is what `_note_rejections`
+                # takes it from.
+                self._seen_unbased = True
+                self._session_refused()
+                return
             if r.ok:
                 for t in r.json():
                     if t.get("rejected"):
@@ -1939,18 +2183,27 @@ class StorekeeperApp:
             pass
         self._seen_save()
 
-    def _poll_rejections(self):
-        try:
-            r = api("get", f"{self.server_url}/export", timeout=5)
-            if not r.ok:
-                return
-            for t in r.json():
-                if t.get("rejected") and t["id"] not in self._seen_rejected:
-                    self._seen_rejected.add(t["id"])
-                    self._seen_save()          # persist before showing, so it never re-nags
-                    self._notify_rejection(t)
-        except Exception:
-            pass
+    def _note_rejections(self, rows):
+        """Show the rejections among the rows the history just fetched. Tk
+        thread.
+
+        This fetched GET /export for itself on every tick until the freeze fix:
+        the same table /transactions had just answered, downloaded and parsed a
+        second time on the thread that draws the window.
+        """
+        if self._seen_unbased:
+            # The first run's baseline, taken from the rows /export would have
+            # given: everything already rejected is acknowledged, not shown.
+            self._seen_unbased = False
+            self._seen_rejected.update(t["id"] for t in rows
+                                       if t.get("rejected"))
+            self._seen_save()
+            return
+        for t in rows:
+            if t.get("rejected") and t["id"] not in self._seen_rejected:
+                self._seen_rejected.add(t["id"])
+                self._seen_save()          # persist before showing, so it never re-nags
+                self._notify_rejection(t)
 
     # At most this many notices are kept on the strip. A bound rather than a
     # scroll region: what is behind the fourth is something the storekeeper
@@ -2075,7 +2328,7 @@ class StorekeeperApp:
                 self._seen_decided.add(p["id"])
                 self._seen_decided_save()   # before showing, so it never re-nags
                 if p.get("client_id") == mine:
-                    self._notify_decision(p)
+                    self._on_tk(lambda p=p: self._notify_decision(p))
         except Exception:
             pass
 
@@ -2096,9 +2349,40 @@ class StorekeeperApp:
                  "It still cannot be transacted."])
 
     def _tick_background(self):
-        """Periodic: refresh the history table (so confirm/reject status reflects
-        without a manual refresh), flush the offline buffer, and check for new
-        rejections. Filters/search are preserved by _refresh_transactions."""
+        """Periodic, every fifteen seconds: follow the server, refresh the
+        history (which is also where new rejections are seen), flush the
+        offline buffer, show proposal answers, ship the log and check in.
+
+        The network half runs on a worker, one tick at a time. It ran here on
+        the Tk thread until the freeze fix: six to eight round trips one after
+        another, each allowed five seconds, so a click during a tick waited for
+        all of them and a slow server froze the window for tens of seconds. A
+        tick that finds the last one still out skips rather than queueing
+        behind it - two workers flushing one buffer would send its rows twice.
+        """
+        self._start_tick()
+        self.root.after(15000, self._tick_background)
+
+    def _start_tick(self):
+        """Run the network half now, unless the last one is still out."""
+        if not self._tick_busy:
+            self._tick_busy = True
+            threading.Thread(target=self._tick_work, daemon=True).start()
+
+    def _on_tk(self, fn):
+        """Run `fn` on the Tk thread: straight through when already there, and
+        handed over with after(0) from a worker. Widgets are touched from the
+        Tk thread only."""
+        if threading.current_thread() is threading.main_thread():
+            fn()
+            return
+        try:
+            self.root.after(0, fn)
+        except Exception:
+            pass        # the window has gone, and with it anything to paint
+
+    def _tick_work(self):
+        """The background tick's network half, on its worker."""
         try:
             # Follow the server if an admin changed the comms port; see
             # resolve_server_url for why this runs before the refresh.
@@ -2108,13 +2392,13 @@ class StorekeeperApp:
                 sync_server_cert(self.server_url)
             # The switch rides on the heartbeat this call already made, so the
             # offer follows it within one tick and with no restart.
-            self._note_health(health)
+            self._on_tk(lambda: self._note_health(health))
             self._refresh_transactions()
             self._flush_buffer()
-            self._poll_rejections()
-            # Beside the rejections above, and for the same reason: an answer
-            # this app never shows is an answer nobody gets, the admin having
-            # no way to reach this machine except the next time it asks.
+            # Beside the rejections the refresh shows, and for the same reason:
+            # an answer this app never shows is an answer nobody gets, the
+            # admin having no way to reach this machine except the next time it
+            # asks.
             self._poll_proposals()
             # Before the check-in below, deliberately: a logoff collected there
             # closes the window, and entries this app has already written
@@ -2123,15 +2407,25 @@ class StorekeeperApp:
             ship_log(self.server_url, self.cfg, save_config, "Storekeeper")
             # Last in the tick, after the buffer has had its chance to flush: a
             # logoff arriving here must not be what stops a submission that was
-            # waiting for the server to come back.
-            #
-            # Already on the Tk thread, since this whole tick is an after()
-            # callback, so the handlers run straight through - unlike the
-            # Notifier, whose tick is a worker thread. The logoff is deferred by
-            # one callback rather than destroying the root from inside it: this
-            # method re-arms itself immediately below, and `after` on a
-            # destroyed root raises TclError into Tk's handler. There is no
-            # setup wizard here, so reset_identity is the identifier alone.
+            # waiting for the server to come back. Collected here and obeyed on
+            # the Tk thread, since every handler touches the window.
+            cmds = checkin(self.server_url, self.cfg, save_config,
+                           "Storekeeper", APP_VERSION)
+            self._on_tk(lambda: self._obey_tick(cmds))
+        except Exception:
+            pass
+        finally:
+            self._tick_busy = False
+
+    def _obey_tick(self, cmds):
+        """The tick's Tk-thread end: what the check-in collected, and the
+        theme."""
+        try:
+            # The logoff is deferred by one callback rather than destroying the
+            # root from inside it: _tick_background re-arms itself with after,
+            # and `after` on a destroyed root raises TclError into Tk's
+            # handler. There is no setup wizard here, so reset_identity is the
+            # identifier alone.
             #
             # `trust_cert` is common.trust_next_cert and nothing of this app's
             # (rule 10): the fetch, the idempotent append and every refusal are
@@ -2139,8 +2433,7 @@ class StorekeeperApp:
             # answers "" for everything but an actual append - nothing staged,
             # a body that was not a certificate, one already held - so a second
             # push is not logged as a change that was not made.
-            obey(checkin(self.server_url, self.cfg, save_config, "Storekeeper",
-                         APP_VERSION),
+            obey(cmds,
                  {"logoff": lambda: (log_event("command.obeyed", "logoff",
                                                actor=sk_actor()),
                                      self.root.after(200, self.root.destroy)),
@@ -2157,7 +2450,6 @@ class StorekeeperApp:
                 self._paint_theme_btn()
         except Exception:
             pass
-        self.root.after(15000, self._tick_background)
 
     def _trust_cert(self):
         """The `trust_cert` command, obeyed. C3, ADR-0020.
@@ -2201,10 +2493,10 @@ class StorekeeperApp:
         ordinary state on a machine that has already updated itself since the
         Admin queued this, so that is a line rather than a failure.
 
-        The read is on the Tk thread, like the rest of this tick and like the
-        buffer flush above it - one /version against a server that answered a
-        check-in a moment ago, rather than a worker for a call that has already
-        been shown to be answering. `_apply_source_update` puts the download
+        The read is on the Tk thread, where the tick obeys what it collected -
+        one /version against a server that answered a check-in a moment ago,
+        rather than a worker for a call that has already been shown to be
+        answering. `_apply_source_update` puts the download
         itself on one.
         """
         try:
@@ -2213,12 +2505,12 @@ class StorekeeperApp:
         except Exception:
             data = {}
         latest = (data or {}).get("latest", "")
-        if not latest or _ver_tuple(latest) <= _ver_tuple(APP_VERSION):
+        if not latest or ver_tuple(latest) <= ver_tuple(APP_VERSION):
             log_event("command.obeyed",
                       "update_now: nothing newer than %s is published"
                       % APP_VERSION, actor=sk_actor())
             return
-        if not _has_client_package(data, UPDATE_APP_KEY):
+        if not has_client_package(data, UPDATE_APP_KEY):
             # The queue refused this case at issue time; reaching it means the
             # package stopped being there in between, and sending a storekeeper
             # who asked for nothing to a browser is not a push.
@@ -2440,6 +2732,11 @@ class StorekeeperApp:
         if add != self._can_add_member:
             self._can_add_member = add
             self._paint_add_engineer_offer()
+        # Every Asset Server this app reaches issues Storekeeper Sessions and
+        # refuses a Storekeeper without one (ADR-0027, #303), so a run with
+        # no token asks for one whatever /health says.
+        if not common.session_token(SESSION_PATH):
+            self._admin_required()
         name = (health.get("storekeeper_name") or "").strip()
         if name and name != _sk_name:
             _sk_name = name
@@ -2675,20 +2972,33 @@ class StorekeeperApp:
         self.v_search.set("")
 
     def _refresh_transactions(self):
-        def fetch():
-            try:
-                r = api("get", f"{self.server_url}/transactions")
-                if r.ok:
-                    self._all_rows = r.json()
-                    self.root.after(0, self._apply_filters)
-            except Exception: pass
-            try:
-                r = api("get", f"{self.server_url}/stats", timeout=5)
-                if r.ok:
-                    stats = r.json()
-                    self.root.after(0, lambda: self._set_stats(stats))
-            except Exception: pass
-        threading.Thread(target=fetch, daemon=True).start()
+        threading.Thread(target=self._fetch_history, daemon=True).start()
+
+    def _fetch_history(self):
+        """The history and the counts, on a worker; a method so a check can
+        run it to its end rather than race the thread."""
+        head = session_header()
+        try:
+            r = api("get", f"{self.server_url}/transactions", headers=head)
+            if common.held_for_session(r):
+                self._session_refused()
+            elif r.ok:
+                rows = r.json()
+                self._all_rows = rows
+                self.root.after(0, self._apply_filters)
+                self.root.after(0, lambda: self._note_rejections(rows))
+        except Exception: pass
+        try:
+            r = api("get", f"{self.server_url}/stats", timeout=5,
+                    headers=head)
+            if common.held_for_session(r):
+                # Its own question: the history refuses with no token only
+                # once both switches are on, and the counts do not wait.
+                self._session_refused()
+            elif r.ok:
+                stats = r.json()
+                self.root.after(0, lambda: self._set_stats(stats))
+        except Exception: pass
 
     def _set_stats(self, stats):
         """Header counts. out_now is the server's definition - the assets an
@@ -2697,6 +3007,17 @@ class StorekeeperApp:
         for key, lbl in self.stat_lbls.items():
             v = stats.get(key)
             lbl.config(text="\u2013" if v is None else str(v))
+
+    def _schedule_filter(self):
+        """Redraw the history once typing pauses, not once per keystroke.
+
+        Every keystroke redrew the whole table, and a redraw over a year of
+        history is long enough that typing a serial number queued one after
+        another. The same 250 ms cancel-and-rearm _schedule_lookup does.
+        """
+        if self._search_after_id:
+            self.root.after_cancel(self._search_after_id)
+        self._search_after_id = self.root.after(250, self._apply_filters)
 
     def _apply_filters(self):
         if not hasattr(self, "tree"):
@@ -2770,10 +3091,17 @@ class StorekeeperApp:
     def _fill_table(self, tree, rows, grouped):
         tree.delete(*tree.get_children())
         day = None
-        for t in rows:
+        # Each row's day worked out once, and every band's count from that one
+        # pass. The count used to rescan all the rows at each new day, which is
+        # rows x days: three thousand rows over a year froze this window for
+        # seconds on every redraw, and a redraw follows every submit.
+        days = [self._day_label(t.get('timestamp', '')) for t in rows] \
+            if grouped else []
+        per_day = Counter(days)
+        for i, t in enumerate(rows):
             ts = t.get('timestamp', '')
             if grouped:
-                d = self._day_label(ts)
+                d = days[i]
                 if d != day:
                     day = d
                     wide = len(tree.ui_cols)
@@ -2782,9 +3110,7 @@ class StorekeeperApp:
                     # with what is under it on a filtered table - and derived
                     # here rather than carried, a per-day total being a fact
                     # these rows already hold.
-                    n = sum(1 for r in rows
-                            if self._day_label(r.get('timestamp', '')) == d)
-                    band = "%s   %d" % (d, n)
+                    band = "%s   %d" % (d, per_day[d])
                     tree.insert("", "end", tags=("group",),
                                 values=(band,) + ("",) * (wide - 1))
             if   t['confirmed']: status, tag = "\u2713 Confirmed", "confirmed"
@@ -2852,7 +3178,7 @@ class StorekeeperApp:
         if ui_kit.raise_open("export") is not None:
             return
         storekeeper_export.ExportDialog(self.root, self.server_url,
-                                        self._members)
+                                        self._members, session_header())
 
     def _open_settings(self):
         """Open settings — requires admin password, or nobody to ask.

@@ -203,7 +203,7 @@ $serverUrl = $scheme + "://127.0.0.1:" + $Port
 # ----------------------------------------------------------------------- server
 
 Step "Staging the server"
-$srvDir = New-AppDir "server" @("server.py", "server_gui.py", "server_cert.py", "register_assets.py", "register_transactions.py", "register_engineers.py", "server_mail.py", "server_sync.py", "server_clients.py", "server_log.py", "server_archive.py", "server_lookup.py", "server_iis.py", "gui_assets.py", "gui_backup.py", "gui_clients.py", "gui_log.py", "gui_mail.py", "gui_proposals.py", "gui_records.py", "gui_settings.py", "gui_users.py", "ui_kit.py")
+$srvDir = New-AppDir "server" @("server.py", "server_gui.py", "server_cert.py", "register_assets.py", "register_transactions.py", "register_engineers.py", "server_mail.py", "server_sync.py", "server_clients.py", "server_log.py", "server_archive.py", "server_lookup.py", "server_iis.py", "server_mobile.py", "gui_assets.py", "gui_backup.py", "gui_clients.py", "gui_log.py", "gui_mail.py", "gui_proposals.py", "gui_records.py", "gui_settings.py", "gui_users.py", "ui_kit.py")
 Copy-Item (Join-Path $Root "migrations") $srvDir -Recurse -Force
 
 $adminCfg = Join-Path $srvDir "admin_config.json"

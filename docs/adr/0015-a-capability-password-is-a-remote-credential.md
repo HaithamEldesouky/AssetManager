@@ -53,7 +53,7 @@ Four of the five are reachable, and the fifth deliberately is not:
 | Change Host / Port | `GET` and `POST /admin/server_config` |
 | Manage Transaction History | `POST /transactions/delete`, `POST /transactions/modify`, `POST /transactions/cancel` (#169) |
 | Import Transaction Archive | `POST /records/import` |
-| Server Settings | `POST /members`, `POST /members/delete`, `POST /members/rename` (#171); `GET`/`POST /admin/mail`, `POST /admin/mail/test`, `GET`/`POST /admin/notify_rules` (#172); `POST /assets/proposals/decide` (#173); `GET /clients`, `POST /clients/command`, `POST /clients/push_cert` (#174) - complete, all four areas |
+| Server Settings | `POST /members`, `POST /members/delete`, `POST /members/rename` (#171); `GET`/`POST /admin/mail`, `POST /admin/mail/test`, `GET`/`POST /admin/notify_rules` (#172); `POST /assets/proposals/decide` (#173); `GET /clients`, `POST /clients/command`, `POST /clients/push_cert` (#174) - complete, all four areas; `POST /admin/desktop_session` (#296), which ADR-0026 put beside the Client registry, gone again with the switch at #298; `POST /admin/storekeeper_session` (#302), its twin for ADR-0027, gone again with the switch at #303 |
 | SSL Certificate | **none, and none is coming** |
 
 **Which routes are on the far side of it is a declaration now** (#209). Each

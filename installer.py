@@ -16,15 +16,9 @@ import os, sys, json, shutil, hashlib
 
 # Wire layer shared with the two client apps - see common.py.
 import common
-from common import api, TEAM_MEMBERS, verify_password, verify_admin_password
+from common import (api, TEAM_MEMBERS, verify_password, verify_admin_password,
+                    fetch_members)
 import ui_kit
-
-# ─── Bundled exe names - nothing builds these since 061 ────────────────────
-BUNDLED_EXES = {
-    "server":      "AssetServer.exe",
-    "storekeeper": "StorekeeperApp.exe",
-    "notifier":    "NotifierApp.exe",
-}
 
 # ─── Source-mode payload ──────────────────────────────────────────────────────
 # The same installer, shipping .py instead of .exe. What Windows then executes
@@ -84,7 +78,7 @@ DEFAULT_PORT = 8081          # what a fresh server_config.json listens on
 # loosest door in the system is the one at the bottom of it. #90 was this same
 # drift pointing the other way, in the Server GUI's Change Admin Password.
 PASSWORD_MIN = 4
-APP_VERSION = "2.10.1"
+APP_VERSION = "2.13.2"
 
 
 # ─── Colours ──────────────────────────────────────────────────────────────────
@@ -365,31 +359,6 @@ class _ProgressWindow:
             pass
 
 
-def fetch_members(server_url):
-    """Engineer names from the server's /members, so newly-added engineers are
-    selectable without rebuilding. Falls back to the baked-in list if unreachable."""
-    try:
-        r = api("get", f"{server_url.rstrip('/')}/members", timeout=5)
-        if r.ok:
-            names = [m["name"] for m in r.json() if m.get("name")]
-            if names:
-                return names
-    except Exception:
-        pass
-    return list(TEAM_MEMBERS)
-
-def _bundled_path(name):
-    """Return path to a bundled exe.
-    When running as AssetManager_Setup.exe (frozen), PyInstaller extracts
-    bundled files to sys._MEIPASS. When running as script, look next to installer.py.
-    """
-    if getattr(sys, 'frozen', False):
-        base = sys._MEIPASS
-    else:
-        base = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, BUNDLED_EXES[name])
-
-
 def _payload_root():
     """Directory holding whatever this installer is shipping."""
     if getattr(sys, 'frozen', False):
@@ -398,15 +367,13 @@ def _payload_root():
 
 
 def _payload_mode(key):
-    """Return "exe", "source", or None when neither payload is present.
+    """Return "source", or None when the payload is not present.
 
-    Decided by looking, not by a flag. A source bundle has no exes in it and an
-    exe installer has no lib directory, so the check cannot pick a path whose
-    files were never shipped.
+    Decided by looking, not by a flag, so the check cannot pick a path whose
+    files were never shipped. The "exe" answer went with the app exes, which
+    nothing has built since 061 (rule 12).
     """
     root = _payload_root()
-    if os.path.exists(os.path.join(root, BUNDLED_EXES[key])):
-        return "exe"
     if key in SOURCE_FILES:
         have = all(os.path.exists(os.path.join(root, f)) for f in SOURCE_FILES[key])
         if have and os.path.isdir(os.path.join(root, "lib")):
@@ -484,25 +451,17 @@ def _gui_python(expected=None):
 def _deploy_component(key, dest_dir):
     """Copy the payload for key into dest_dir. Returns (target, args, workdir, icon).
 
-    target/args are what a shortcut should point at: the exe itself in exe mode,
-    or pythonw.exe plus the launcher in source mode.
+    target/args are what a shortcut should point at: pythonw.exe plus the
+    launcher. Source mode is the only mode since 061 retired the app exes.
 
-    icon is the path to a .ico for the shortcut, or None when it does not need
-    one. In exe mode it does not: a shortcut takes its icon from the exe it
-    points at, and that exe is stamped with this same artwork by package.ps1.
-    In source mode it points at pythonw.exe instead, so without a file of its
-    own the engineer's Desktop carries a Python feather for an app that is not
-    Python's - which is the one place rule 12's no-exe-of-ours is visible to
-    the person using it.
+    icon is the path to a .ico for the shortcut, or None when one could not be
+    written. A shortcut takes its icon from what it points at, and that is
+    pythonw.exe, so without a file of its own the engineer's Desktop carries a
+    Python feather for an app that is not Python's - which is the one place
+    rule 12's no-exe-of-ours is visible to the person using it.
     """
     os.makedirs(dest_dir, exist_ok=True)
     root = _payload_root()
-    mode = _payload_mode(key)
-
-    if mode == "exe":
-        dst = os.path.join(dest_dir, BUNDLED_EXES[key])
-        shutil.copy2(_bundled_path(key), dst)
-        return dst, "", dest_dir, None
 
     # Resolved before a single file is copied: a refusal here has to leave
     # nothing behind, and what it refuses is an install that would succeed and
@@ -1098,8 +1057,8 @@ class InstallerApp:
                          "server. Install the server with tools\\install-iis.ps1.")
             else:
                 self.err_lbl.config(
-                    text=f"Payload not found for {key}: expected {BUNDLED_EXES[key]}\n"
-                         "or the .py files plus lib. Re-download the installer.")
+                    text=f"Payload not found for {key}: expected the .py files\n"
+                         "plus lib. Re-download the installer.")
             return
 
         if key == "notifier":

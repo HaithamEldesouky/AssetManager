@@ -49,14 +49,21 @@ that carries it and `server.py` imports it back flat, the way it imports
 comparing against the same object these three functions do.
 """
 
+# The System Log's writer, imported from the sibling that defines it since
+# #319 rather than handed over by server.py, which only imported it to pass
+# on. `server_log` imports none of ours, so this adds no cycle.
+from server_log import _log_event
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there and
-# here as one thing.
+# here as one thing. `_end_mobile_sessions` is a sibling's, `server_mobile`'s,
+# and stays bound rather than imported: that module imports `_member_row`
+# from this one, and one direction of the pair has to be the hand-over.
 get_db = None
-_log_event = None
 _admin_password_ok = None
 _member_permissions = None
 _set_member_password = None
+_end_mobile_sessions = None
 _storekeeper_actor = None
 _storekeeper_can_add_engineer = None
 _RENAMED_SEP = None
@@ -64,9 +71,9 @@ PASSWORD_MIN = None
 PERMISSIONS = None
 
 
-def bind(*, get_db, log_event, admin_password_ok, member_permissions,
+def bind(*, get_db, admin_password_ok, member_permissions,
          set_member_password, storekeeper_actor, storekeeper_can_add_engineer,
-         renamed_sep, password_min, permissions):
+         renamed_sep, password_min, permissions, end_mobile_sessions):
     """Give this module everything it reads out of server.py. Called once.
 
     Keyword-only and exhaustive, the same contract `register_assets.bind()`,
@@ -89,11 +96,11 @@ def bind(*, get_db, log_event, admin_password_ok, member_permissions,
     # and the moved code calls it bare - so the module global is set the one
     # way left rather than the name being spelt differently on each side.
     globals()["get_db"] = get_db
-    global _log_event, _admin_password_ok, _member_permissions
+    global _admin_password_ok, _member_permissions
     global _set_member_password, _storekeeper_actor
     global _storekeeper_can_add_engineer, _RENAMED_SEP
-    global PASSWORD_MIN, PERMISSIONS
-    _log_event = log_event
+    global PASSWORD_MIN, PERMISSIONS, _end_mobile_sessions
+    _end_mobile_sessions = end_mobile_sessions
     _admin_password_ok = admin_password_ok
     _member_permissions = member_permissions
     _set_member_password = set_member_password
@@ -340,10 +347,15 @@ def _delete_member(name, admin_password, authorised_as=None):
     name = (name or '').strip()
     if not name:
         return {"error": "Name required"}, 400
+    row = _member_row(name)
     conn = get_db()
     cur = conn.execute("DELETE FROM team_members WHERE name=?", (name,))
     conn.commit()
     conn.close()
+    # A phone signed in as somebody who is no longer on the list (ADR-0024).
+    if cur.rowcount and row is not None:
+        _end_mobile_sessions(row["id"], name, "the Engineer was removed",
+                             actor=authorised_as or "Admin")
     _log_event("member.deleted", name, actor=authorised_as or "Admin",
                level="warn")
     return {"status": "ok", "deleted": cur.rowcount, "name": name}, 200

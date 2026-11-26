@@ -20,7 +20,8 @@
          install, as `python run_server.py` on a source one
       6. copy every file the package will overwrite into rollback\<old-version>\,
          then write the new ones
-      7. start the service or app pool again
+      7. start the service or app pool again; if it does not start, put the
+         previous files back (a service that is not installed is only warned of)
       8. health-check /version and confirm it reports the version just
          installed; if it does not, put the previous files back automatically
 
@@ -338,10 +339,42 @@ function Get-CertMismatch ([string] $certPath, [string] $siteName) {
 
     $boundCert = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $bound }
     return @{
+        FileThumbprint   = $fileThumb
         FileFingerprint  = Get-CertFingerprint $certPath
         BoundFingerprint = if ($boundCert) { Get-CertFingerprint -Der $boundCert.RawData } else { $null }
         BoundThumbprint  = $bound
     }
+}
+
+# Asked before either call rather than left to them: Stop-WebAppPool on a pool
+# already Stopped, and Start-WebAppPool on one already Started, throw 0x800710D8
+# as a terminating error -ErrorAction SilentlyContinue does not hold back, so
+# under $ErrorActionPreference Stop an update found its host already down and
+# ended there - and a rollback after a host that never started ended the same way.
+function Stop-HostPool ([string] $pool) {
+    $st = (Get-WebAppPoolState -Name $pool -ErrorAction SilentlyContinue).Value
+    if ($st -eq "Started" -or $st -eq "Starting") { Stop-WebAppPool -Name $pool }
+}
+
+function Start-HostPool ([string] $pool) {
+    $st = (Get-WebAppPoolState -Name $pool -ErrorAction SilentlyContinue).Value
+    if ($st -ne "Started" -and $st -ne "Starting") { Start-WebAppPool -Name $pool }
+}
+
+# Renamed aside first, then deleted. A rename fails whole while any file under
+# lib\ is held open - a python.exe that outlived its app pool - where
+# Remove-Item -Recurse deletes in order until it meets that file and leaves
+# half a lib\ behind: everything before markupsafe gone, flask with it, and no
+# build on the machine able to start or migrate.
+function Remove-LibDir ([string] $dir) {
+    $aside = "lib.old-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    try {
+        Rename-Item $dir $aside
+    } catch {
+        Fail ("lib\ is still in use and was left whole: $($_.Exception.Message)`n" +
+              "    Stop every python.exe running from $(Split-Path $dir) and run this again.")
+    }
+    Remove-Item (Join-Path (Split-Path $dir) $aside) -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # -- Settings ------------------------------------------------------------
@@ -628,13 +661,30 @@ try {
         } catch { }
     }
 
+    # Before anything is stopped or migrated. A bound certificate other than
+    # ssl_cert.pem fails the pinned health check below, and the reconcile there
+    # needs ssl_cert.pem's private key - ssl_key.pem, or the pair already in
+    # LocalMachine\My. With neither, the run could only end in a rollback over a
+    # database already migrated forward, so it is refused here with nothing done.
+    $mismatch = Get-CertMismatch (Join-Path $TargetDir "ssl_cert.pem") $iisSite
+    if ($mismatch -and -not (Test-Path (Join-Path $TargetDir "ssl_key.pem")) -and
+        -not (Get-ChildItem Cert:\LocalMachine\My |
+              Where-Object { $_.Thumbprint -eq $mismatch.FileThumbprint -and $_.HasPrivateKey })) {
+        Warn "IIS site $iisSite is bound to a certificate other than ssl_cert.pem:"
+        Warn "  ssl_cert.pem : $($mismatch.FileFingerprint)"
+        Warn "  IIS binding  : $(if ($mismatch.BoundFingerprint) { $mismatch.BoundFingerprint } else { $mismatch.BoundThumbprint })"
+        Fail ("ssl_cert.pem cannot be bound: no ssl_key.pem in $TargetDir and no private key`n" +
+              "    for it in LocalMachine\My. The health check could not pass, so nothing was`n" +
+              "    stopped or changed. Make the two agree first - whichever one the clients`n" +
+              "    have pinned is the right one - then run this again.")
+    }
+
     if ($WhatIfPreference) {
         Info "would stop $(if ($appPool) { "app pool $appPool" } else { "service $ServiceName" })"
         Info "would copy $db, and any -wal and -shm beside it, into $rollback"
         Info "would migrate $db to schema v$schema"
         Info "would move lib\ into $rollback and write the package's in its place"
         Info "would write $(@($manifest.files.PSObject.Properties).Count) files to $TargetDir"
-        $mismatch = Get-CertMismatch (Join-Path $TargetDir "ssl_cert.pem") $iisSite
         if ($mismatch) {
             Info "ssl_cert.pem does not match the certificate bound to IIS site ${iisSite}:"
             Info "  ssl_cert.pem : $($mismatch.FileFingerprint)"
@@ -649,7 +699,7 @@ try {
 
     if ($appPool) {
         Import-Module WebAdministration
-        Stop-WebAppPool -Name $appPool -ErrorAction SilentlyContinue
+        Stop-HostPool $appPool
         Info "stopping IIS app pool $appPool"
     } else {
         & sc.exe stop $ServiceName | Out-Null
@@ -777,6 +827,71 @@ try {
     # $rollback was resolved in Planning and the database is already in it.
     if (-not (Test-Path $rollback)) { New-Item -ItemType Directory -Path $rollback -Force | Out-Null }
 
+    # Everything else the package will overwrite, not just the exes. A package
+    # can also carry ssl_cert.pem and config.json, and those were being replaced
+    # with no saved copy - so an auto-rollback restored the old exes next to a
+    # new certificate, which is the one combination that strands every client.
+    # lib\ is out of this list because it goes aside whole below, and a
+    # per-file restore over a wholesale one would put half of each back.
+    $incoming = @($manifest.files.PSObject.Properties |
+                  Where-Object { $_.Name -notlike "migrations/*" -and
+                                 $_.Name -notlike "lib/*" } |
+                  ForEach-Object { $_.Name })
+    # installed.json is this script's own record rather than a packaged file, so
+    # the manifest cannot name it - and it was the one file this run overwrote
+    # and never put back. A rollback then left the old build running beside a
+    # state file naming the version that had just been rolled back, which is the
+    # premise the database guard above rests on: the next run reads that version,
+    # calls the upgrade a reinstall, and resolves rollback\<new-version>, which
+    # is empty - so the guard does not fire and the database already migrated
+    # forward by the failed run is copied in as that run's "before" copy, which
+    # is the very file the failure message sends somebody to restore (#111).
+    # It goes in the list rather than beside it: one list is what keeps the save
+    # below and the restore at the end from disagreeing about what was replaced.
+    $incoming += $StateFile
+
+    # One restore for both ways this run can fail from here on: a failed health
+    # check, and a throw while the files are being saved or written - a locked
+    # file, a full disk - which used to fall straight through to the finally
+    # below with the host stopped and the install half old, half new. Invoked
+    # with &, so it reads $incoming and the lib\ paths as they stand at that
+    # moment; files not yet saved have nothing in $rollback and are skipped.
+    #
+    # $incoming: whatever this run overwrote is what has to go back - the
+    # package's own files and installed.json, which the manifest cannot name
+    # and which says which build is on the machine (#111). The database is
+    # deliberately not in that list, and is never put back here:
+    # the new build may have been serving for as long as the health check took,
+    # and any transaction recorded in that time is only in the live file.
+    # Restoring the old code but leaving a new ssl_cert.pem in place is a
+    # rollback that still strands every client.
+    $swapping = $true
+    $restorePrevious = {
+        if ($appPool) { Stop-HostPool $appPool }
+        else          { & sc.exe stop $ServiceName | Out-Null }
+        Start-Sleep -Seconds 2
+        foreach ($rel in $incoming) {
+            $src = Join-Path $rollback $rel
+            if (Test-Path $src) { Copy-Into $src (Join-Path $TargetDir $rel) }
+        }
+        # And lib\ as one thing, the way it went aside. Copied rather than moved
+        # back, so what is in the rollback directory stays the record of the
+        # install as it was - the same reason nothing else here is moved out of it.
+        if ($pkgHasLib -and (Test-Path $libSave)) {
+            if (Test-Path $libDir) { Remove-LibDir $libDir }
+            Copy-Item $libSave $libDir -Recurse -Force
+            Info "restored lib\ from $rollback"
+        }
+        if ($appPool) { Start-HostPool $appPool }
+        else          { & sc.exe start $ServiceName | Out-Null }
+
+        Fail ("rolled back to $installed. The database was left alone on purpose - anything`n" +
+              "recorded since the update is only in it. It is still at schema v$schema; if that`n" +
+              "build cannot read it, restore one of these by hand, having looked first:`n" +
+              "    the copy taken before the migration : $rollback`n" +
+              "    the migration's own backup          : the .bak-v* file next to $db")
+    }
+
     # lib\ goes aside as ONE thing, and what the package writes into is then an
     # empty directory rather than the previous pin set. Writing file by file
     # removes nothing, so a pin whose file set changed - a renamed or split
@@ -809,35 +924,13 @@ try {
             # rollback directory - and what is already in it was taken before
             # anything had been replaced.
             Info "a lib\ is already in $rollback from an earlier run - kept, not overwritten"
-            Remove-Item $libDir -Recurse -Force
+            Remove-LibDir $libDir
         } else {
             Move-Item $libDir $libSave
             Info "saved lib\ to $rollback"
         }
     }
 
-    # Everything else the package will overwrite, not just the exes. A package
-    # can also carry ssl_cert.pem and config.json, and those were being replaced
-    # with no saved copy - so an auto-rollback restored the old exes next to a
-    # new certificate, which is the one combination that strands every client.
-    # lib\ is out of this list because it has already gone aside whole, and a
-    # per-file restore over a wholesale one would put half of each back.
-    $incoming = @($manifest.files.PSObject.Properties |
-                  Where-Object { $_.Name -notlike "migrations/*" -and
-                                 $_.Name -notlike "lib/*" } |
-                  ForEach-Object { $_.Name })
-    # installed.json is this script's own record rather than a packaged file, so
-    # the manifest cannot name it - and it was the one file this run overwrote
-    # and never put back. A rollback then left the old build running beside a
-    # state file naming the version that had just been rolled back, which is the
-    # premise the database guard above rests on: the next run reads that version,
-    # calls the upgrade a reinstall, and resolves rollback\<new-version>, which
-    # is empty - so the guard does not fire and the database already migrated
-    # forward by the failed run is copied in as that run's "before" copy, which
-    # is the very file the failure message sends somebody to restore (#111).
-    # It goes in the list rather than beside it: one list is what keeps the save
-    # below and the restore at the end from disagreeing about what was replaced.
-    $incoming += $StateFile
     foreach ($rel in $incoming) {
         $cur = Join-Path $TargetDir $rel
         if (Test-Path $cur) { Copy-Into $cur (Join-Path $rollback $rel) }
@@ -853,11 +946,18 @@ try {
     # asked at that moment: is this the certificate the server is meant to be
     # serving, or a stale copy that travelled in the package? One hash on its
     # own can be compared with nothing.
+    #
+    # Compared by fingerprint, not as text (#343). The same certificate
+    # re-encoded - other line endings, another base64 line width, a trailing
+    # newline - differs as text and is the same certificate: a 2.13.1 package
+    # built with -CertPath pointed at a copy fetched from the server warned
+    # every client would need reinstalling, with two identical fingerprints
+    # printed underneath.
     if ($incoming -contains "ssl_cert.pem") {
         $curCert = Join-Path $TargetDir "ssl_cert.pem"
         $newCert = Join-Path $work "ssl_cert.pem"
         if ((Test-Path $curCert) -and
-            (Get-Content -Raw $curCert) -ne (Get-Content -Raw $newCert)) {
+            (Get-CertFingerprint $curCert) -ne (Get-CertFingerprint $newCert)) {
             Warn "this package replaces ssl_cert.pem with a DIFFERENT certificate."
             Warn "  installed: $(Get-CertFingerprint $curCert)"
             Warn "  package  : $(Get-CertFingerprint $newCert)"
@@ -889,9 +989,10 @@ try {
     Step "Starting the host"
 
     $hostStarted = $true
+    $hostMissing = $false
     if ($appPool) {
         try {
-            Start-WebAppPool -Name $appPool
+            Start-HostPool $appPool
             Info "started app pool $appPool"
         } catch {
             $hostStarted = $false
@@ -901,10 +1002,23 @@ try {
         & sc.exe start $ServiceName | Out-Null
         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1056) {
             $hostStarted = $false
+            $hostMissing = ($LASTEXITCODE -eq 1060)
             Warn "service $ServiceName did not start (exit $LASTEXITCODE)"
         } else {
             Info "started service $ServiceName (exit $LASTEXITCODE)"
         }
+    }
+
+    # A host that exists and did not start is a build that does not serve, which
+    # is what the restore is for - with or without a health check to say so; it
+    # used to be only a Warn when the check was skipped (#276). 1060 is a service
+    # that is not installed: the previous build has nothing to start either, so
+    # putting it back would change the files and still serve nothing. That one
+    # stays a Warn, and it is the case upgrade-drill.py runs in.
+    if (-not $hostStarted -and -not $hostMissing) {
+        Warn "HOST DID NOT START - restoring the previous files from $rollback"
+        $swapping = $false     # a throw in the restore itself must not run it twice
+        & $restorePrevious
     }
 
     # -- Health check ------------------------------------------------------------
@@ -1009,37 +1123,17 @@ try {
         Warn "    installed: $($last.Pinned)"
         Warn "    served   : $($last.Presented)"
     }
-    if ($appPool) { Stop-WebAppPool -Name $appPool -ErrorAction SilentlyContinue }
-    else          { & sc.exe stop $ServiceName | Out-Null }
-    Start-Sleep -Seconds 2
-    # $incoming: whatever this run overwrote is what has to go back - the
-    # package's own files and installed.json, which the manifest cannot name
-    # and which says which build is on the machine (#111). The database is
-    # deliberately not in that list, and is never put back here:
-    # the new build has been serving for as long as the health check took, and
-    # any transaction recorded in that time is only in the live file.
-    # Restoring the old code but leaving a new ssl_cert.pem in place is a
-    # rollback that still strands every client.
-    foreach ($rel in $incoming) {
-        $src = Join-Path $rollback $rel
-        if (Test-Path $src) { Copy-Into $src (Join-Path $TargetDir $rel) }
-    }
-    # And lib\ as one thing, the way it went aside. Copied rather than moved
-    # back, so what is in the rollback directory stays the record of the install
-    # as it was - the same reason nothing else here is moved out of it.
-    if ($pkgHasLib -and (Test-Path $libSave)) {
-        if (Test-Path $libDir) { Remove-Item $libDir -Recurse -Force }
-        Copy-Item $libSave $libDir -Recurse -Force
-        Info "restored lib\ from $rollback"
-    }
-    if ($appPool) { Start-WebAppPool -Name $appPool }
-    else          { & sc.exe start $ServiceName | Out-Null }
-
-    Fail ("rolled back to $installed. The database was left alone on purpose - anything`n" +
-          "recorded since the update is only in it. It is still at schema v$schema; if that`n" +
-          "build cannot read it, restore one of these by hand, having looked first:`n" +
-          "    the copy taken before the migration : $rollback`n" +
-          "    the migration's own backup          : the .bak-v* file next to $db")
+    $swapping = $false     # a throw in the restore itself must not run it twice
+    & $restorePrevious
+}
+catch {
+    # Fail is an exit, not a throw, so only an unexpected error lands here. Before
+    # the swap nothing has been replaced and it goes on up as it always did.
+    if (-not $swapping) { throw }
+    Warn "INSTALL FAILED - $($_.Exception.Message)"
+    Warn "restoring the previous files from $rollback"
+    $swapping = $false
+    & $restorePrevious
 }
 finally {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

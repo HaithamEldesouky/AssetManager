@@ -11,7 +11,7 @@
                server_cert.py, register_assets.py, register_transactions.py,
                register_engineers.py, server_mail.py, server_sync.py,
                server_clients.py, server_log.py,
-               server_archive.py, server_lookup.py,
+               server_archive.py, server_lookup.py, server_mobile.py,
                ui_kit.py,
                run_server.py, applaunch.py, the
                vendored lib-server\, the migrations, a manifest, ssl_cert.pem
@@ -86,9 +86,15 @@
 .PARAMETER CertPath
     The public certificate the SERVER package ships, so an install that already
     serves HTTPS keeps a working copy of its own certificate through an update.
-    Defaults to ssl_cert.pem in the repo root; where nothing is there,
-    <installDir>\ssl_cert.pem from deploy.json is read, and then
-    GET <baseUrl>/cert is tried.
+    Defaults to tools\server-cert.pem, the production server's public
+    certificate, tracked in git so every build machine ships the same one;
+    where nothing is there, <installDir>\ssl_cert.pem from deploy.json is
+    read, and then GET <baseUrl>/cert is tried. It was ssl_cert.pem in the
+    repo root until 2.13.2: that name is gitignored, because every app writes
+    its own beside itself, so what a build shipped was whatever that one
+    machine happened to hold - and a stale dev certificate went into a
+    package. When the server's certificate is rotated (ADR-0020), replace
+    tools\server-cert.pem in the same change.
 
     It is best effort and never fails the build. A client with no certificate
     is not stranded any more: it fetches GET /cert on first contact, shows the
@@ -150,7 +156,7 @@ $VersionedSources = @("server.py", "storekeeper_app.py", "notifier_app.py", "ins
 # What the server package ships. No client app: an engineer's laptop is served
 # by AssetManager_Setup.exe, and a headless IIS worker has no use for pystray
 # or a Tkinter form.
-$SourceFiles = @("server.py", "server_gui.py", "server_cert.py", "register_assets.py", "register_transactions.py", "register_engineers.py", "server_mail.py", "server_sync.py", "server_clients.py", "server_log.py", "server_archive.py", "server_lookup.py", "server_iis.py", "gui_assets.py", "gui_backup.py", "gui_clients.py", "gui_log.py", "gui_mail.py", "gui_proposals.py", "gui_records.py", "gui_settings.py", "gui_users.py", "ui_kit.py", "run_server.py", "applaunch.py")
+$SourceFiles = @("server.py", "server_gui.py", "server_cert.py", "register_assets.py", "register_transactions.py", "register_engineers.py", "server_mail.py", "server_sync.py", "server_clients.py", "server_log.py", "server_archive.py", "server_lookup.py", "server_iis.py", "server_mobile.py", "gui_assets.py", "gui_backup.py", "gui_clients.py", "gui_log.py", "gui_mail.py", "gui_proposals.py", "gui_records.py", "gui_settings.py", "gui_users.py", "ui_kit.py", "run_server.py", "applaunch.py")
 # And nothing beside them. config.json was staged here as an "extra" until #108:
 # a gitignored, per-machine *client* file - server_url, current_user, client_id -
 # that the server never reads at all. Being ignored, git status does not report
@@ -163,10 +169,12 @@ $SourceFiles = @("server.py", "server_gui.py", "server_cert.py", "register_asset
 # The updater travels with the release it will be used to apply. _deploy.ps1 is
 # not optional beside it: update.ps1 dot-sources it for Resolve-Setting,
 # Resolve-ServerRunner, Resolve-DbPath, Test-CanPrompt and the JSON helpers, and
-# a server has no checkout to find it in. Nothing else from tools\ ships -
+# a server has no checkout to find it in. watchdog.ps1 ships too: the
+# scheduled task it registers runs it from <InstallDir>\tools\, so it needs a
+# path that an update keeps current. Nothing else from tools\ ships -
 # install-iis.ps1 is run once by hand from a copied tools\ directory, and
 # migrate.ps1 is a wrapper round a verb server.py carries anyway.
-$ToolFiles   = @("tools/update.ps1", "tools/_deploy.ps1")
+$ToolFiles   = @("tools/update.ps1", "tools/_deploy.ps1", "tools/watchdog.ps1")
 
 $ProduceServer = ($Component -eq "all" -or $Component -eq "server")
 $ProduceClient = ($Component -eq "all" -or $Component -eq "client")
@@ -223,7 +231,7 @@ Step "Resolving settings"
 Initialize-DeploySettings $ConfigPath $PSBoundParameters $PSScriptRoot
 
 $DistDir      = Resolve-Setting "DistDir"      $DistDir      (Join-Path $Root "dist")         "distDir"
-$CertPath     = Resolve-Setting "CertPath"     $CertPath     (Join-Path $Root "ssl_cert.pem") "certPath"
+$CertPath     = Resolve-Setting "CertPath"     $CertPath     (Join-Path $Root "tools\server-cert.pem") "certPath"
 $ServerLibDir = Resolve-Setting "ServerLibDir" $ServerLibDir (Join-Path $Root "lib-server")   "serverLibDir"
 $ClientLibDir = Resolve-Setting "ClientLibDir" $ClientLibDir (Join-Path $Root "lib-client")   "clientLibDir"
 Info "component : $Component"
@@ -492,6 +500,10 @@ if ($shipCert) {
         Info "             `$c.GetCertHashString('SHA256')"
     }
     Info "shipping   : $certOrigin"
+    # Every build says which certificate it ships, not only a fetched one: a
+    # package carrying the wrong one makes update.ps1 replace the certificate
+    # every client has pinned, and this line is where that is visible first.
+    if (-not $fetchedCert) { Info "SHA-256    : $(Get-CertFingerprint $shipCert)" }
 } else {
     $triedInstall = if ($fromInstall) { $fromInstall } else { "(no installDir in deploy.json)" }
     $triedUrl     = if ($srvBaseUrl)  { $srvBaseUrl.TrimEnd('/') + "/cert" } else { "(no baseUrl in deploy.json)" }
@@ -502,7 +514,8 @@ if ($shipCert) {
     Warn "An install that already has ssl_cert.pem keeps it - an update writes"
     Warn "only what the package carries. A client with none asks a person to"
     Warn "confirm the fingerprint on first contact (ADR-0010). To ship one, point"
-    Warn "-CertPath at the server's <InstallDir>\ssl_cert.pem, or set installDir"
+    Warn "-CertPath at the server's <InstallDir>\ssl_cert.pem, restore the tracked"
+    Warn "tools\server-cert.pem, or set installDir"
     Warn "or baseUrl in deploy.json. A server with no certificate at all is what"
     Warn "install-iis.ps1 -SelfSigned is for; it mints and binds on the machine"
     Warn "clients talk to, so the key never leaves it."

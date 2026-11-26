@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Asset Notifier</string>
+
+    <string name="label_server">Server address</string>
+    <string name="hint_server">https://asset-server:8081</string>
+    <string name="label_name">Engineer name</string>
+    <string name="label_password">Own Password</string>
+    <string name="action_sign_in">Sign in</string>
+    <string name="action_re_pair">Re-pair</string>
+
+    <string name="title_change_password">Choose your Own Password</string>
+    <string name="explain_change_password">The Admin set a Temporary Own Password. Replace it before anything else.</string>
+    <string name="label_current_password">Temporary Own Password</string>
+    <string name="label_new_password">New Own Password</string>
+    <string name="label_repeat_password">New Own Password again</string>
+    <string name="action_change_password">Change password</string>
+    <string name="action_log_out">Log out</string>
+
+    <string name="title_pair">Trust this server?</string>
+    <string name="action_trust">Trust</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- CONTEXT.md wording: Confirm and Reject, never Accept, Approve or Decline. -->
+    <string name="action_confirm">Confirm</string>
+    <string name="action_reject">Reject</string>
+    <string name="title_confirm">Confirm this Transaction?</string>
+    <string name="title_reject">Reject this Transaction?</string>
+    <string name="hint_reason">Why it did not happen as recorded</string>
+
+    <string name="action_history">History</string>
+    <string name="title_history">History</string>
+    <string name="action_load_more">Load more</string>
+    <string name="action_back_to_pending">Back to Pending</string>
+
+    <string name="channel_running">Background check</string>
+    <string name="channel_pending">New Pending Transactions</string>
+    <string name="notice_running">Asset Notifier is checking for Transactions</string>
+    <string name="notice_pending">New Pending Transaction</string>
+    <string name="action_interval">Every %1$d s</string>
+    <string name="title_interval">Check every</string>
+    <string name="explain_interval">Seconds between two checks for new Transactions, 30 to 300.</string>
+    <string name="action_save">Save</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_not_now">Not now</string>
+    <string name="why_notifications">Asset Notifier tells you about a new Pending Transaction with a notification, and needs your permission to show one.</string>
+    <string name="why_battery">To keep checking while the phone is locked, Asset Notifier needs to be left out of battery optimisation.</string>
+</resources>

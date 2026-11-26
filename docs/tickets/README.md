@@ -95,6 +95,45 @@ entry that points at it.
 | 106 | A decided Transaction records its Origin (#282) | - |
 | 107 | The Origin label is shown where a decision is read (#283) | 106 |
 | 108 | A popup answered elsewhere closes and says so (#284) | 106, 107 |
+| 109 | An Engineer signs in to a Mobile Session (#285) | 106 |
+| 110 | The mobile routes answer and read a Transaction (#286) | 106, 109 |
+| 111 | Manage Users lists and revokes Mobile Sessions (#287) | 109 |
+| 112 | The Mobile Notifier project builds a signed APK (#288) | - |
+| 113 | The Mobile Notifier pairs and signs in (#289) | 109, 110, 112 |
+| 114 | The Mobile Notifier Confirms and Rejects (#290) | 113 |
+| 115 | The Mobile Notifier shows the Engineer their history (#291) | 114 |
+| 116 | The Mobile Notifier polls in the background (#292) | 115 |
+| 117 | The desktop transaction routes ask for a credential (designed: ADR-0026) (#293) | - |
+| 118 | The Asset Server issues a Desktop Session (#294) | - |
+| 119 | The desktop Notifier sends its Desktop Session (#295) | 118 |
+| 120 | The Admin requires a Desktop Session (#296) | 118 |
+| 121 | The Storekeeper's routes ask for a credential (designed: ADR-0027) (#297) | - |
+| 122 | The open form of the desktop routes is removed (#298) | 119, 120, a release with the setting on |
+| 123 | The Asset Server issues a Storekeeper Session (#299) | 118 |
+| 124 | The Storekeeper sends its Storekeeper Session (#300) | 123, 119 |
+| 125 | The Notifier and Remote Admin authenticate their history read (#301) | 123, 119 |
+| 126 | The Admin requires a Storekeeper Session (#302) | 123, 120 |
+| 127 | The open form of the Storekeeper routes is removed (#303) | 124, 125, 126, a release with the setting on |
+| 128 | Bug: the Notifier keeps the session a Log on just opened (#305) | - |
+| 129 | Bug: Add an Engineer closes cleanly after "Yes" to save (#306) | - |
+| 130 | Bug: a Transaction names a real direction and a real Engineer (#307) | - |
+| 131 | Bug: a correction is held to the sheet's Asset Type, and says when nothing changed (#308) | 130 |
+| 132 | Bug: the Lookup Sheet a fresh install serves uploads back (needs six facts from the store) (#309) | - |
+| 133 | Bug: an empty answer is refused out loud (#310) | 131 (cascade line only) |
+| 134 | Bug: the desktop Reject refuses a blank reason (#311) | 133, a release with 133 in the field |
+| 135 | Bug: a Bulk submit row the server could not check is sent or held (#312) | - |
+| 136 | Bug: a control that did nothing says why (#313) | 133 (cascade line only) |
+| 137 | Bug: a request with no JSON body is refused in JSON (#314) | - |
+| 138 | Bug: Mail settings refuse what is not an address (#315) | 137 (cascade lines only) |
+| 139 | The API reference and the client docstrings say what the server does (#316) | 130, 136, 137 (cascade lines only) |
+| 140 | Bug: a refused Remote Admin Unlock is one entry, not fourteen (needs a decision) (#317) | 139 (cascade lines only) |
+| 141 | The dead code the audit found is removed (#318) | - |
+| 142 | Sibling modules import each other, and `bind()` keeps the two cycles (#319) | 141 |
+| 143 | One `_every` for the five background loops (#320) | 142 (cascade lines only) |
+| 144 | The frozen server path and the installer's exe payload go (#321) | - |
+| 145 | The gate and the staging lists derive the module list (#322) | - |
+| 146 | One `fetch_members` in `common.py`, and public names for what the clients import (#323) | 144 (adjacent lines) |
+| 147 | The two TLS banner checks take a port nobody else holds (#329) | - |
 
 023, 034, 024, 025, 026, 027, 028, 029, 030, 031 and 032 are done, in that order. 033 is filed and unscheduled. 032 was filed as blocked on the external system's facts; it was built against a stubbed transport instead, since what the facts decide is a base URL, a path and a field mapping - all four of them settings an Admin types into the window (ADR-0014) rather than anything the code has to know first. They are one chain and are merged in the order the table lists them, dependency first (`../agents/ticket-workflow.md`): 023 lands alone and first because every ticket behind it rewrites the same `CLAUDE.md` lines, 034 goes in second for the same reason against the schema block, and 033 is a cutover that runs last.
 
@@ -159,4 +198,10 @@ cutover's elevated `bind-cert.ps1` already exist, and 067 and 070 are about the
 deployment and the install path not reaching them. 065 and 066 land before 060, which
 moves the windows they edit and is filed to run after the 2.6.0 release these ship in.
 
-106, 107 and 108 are the Transaction Origin. 106 is the server's Origin column; 107 shows the label where a decision is read and depends on it; 108 follows 107 because both edit `notifier_app.py` and the same Notifier description in `../reference/apps.md`.
+106-117 are the Mobile Notifier, out of a grilling session (Oct 2026) recorded as ADR-0023, ADR-0024 and ADR-0025. 106 and 112 start in parallel: one is the server's Origin column, the other the Android project and its build script, and they share no file. 109 depends on 106 for the migration number alone (017 then 018). 107 and 109 then run in parallel; 108 follows 107 because both edit `notifier_app.py` and the same Notifier description in `../reference/apps.md`. 110 needs 106 and 109; 111 needs only 109 and runs beside 110. The Android screens 113-116 are one chain, sequenced because each edits the app's navigation and the same Mobile Notifier section of `../reference/apps.md`. 117 is filed beside them and blocks none of them: closing the desktop's open transaction routes needs its own design first.
+
+118-122 come out of grilling 117 (Oct 2026), recorded as ADR-0026, which supersedes ADR-0002. 118 is the server half and starts alone. 119 (the Notifier) and 120 (the setting and the console) both need it and run in parallel: they share no file. 122 waits until the field has moved and the setting has been on for a release. 121 is the Storekeeper's half, deferred out of the design and needing its own.
+
+123-127 come out of grilling 121 (Oct 2026), recorded as ADR-0027. 123 is the server half and needs 118. 124 (the Storekeeper) and 125 (the Notifier and Remote Admin reads) both need 123 and 119, and run in parallel: they share no file. 126 needs 123 and follows 120, because both add a toggle to the same Server Settings block and a column to Connected Clients. 127 waits until the store has moved and the setting has been on for a release.
+
+128-146 come out of a full-system audit at 2.13.1 (2026-10-19, the report kept untracked under `output/`): the seven confirmed bugs, the doc and consistency mismatches, and the seven "do first" simplifications. Every line number was re-read against `main` at 4b087a1 when they were filed, and 132's cause was re-derived from the embedded sheet - it is six shared Serial Numbers, not six missing ones. One chain runs through the bugs, 130, 131, 133, 136, 139, 140, merged in that order: 130 and 131 both edit `_modify_transaction` and one `docs/reference/api.md` row, and from 131 on each may edit the Remote Admin bullet of `docs/reference/apps.md` (line 56, about 12,500 characters); 139 also waits for 137, which edits two of its `api.md` rows, and 138 follows 137 for two more. 128, 129, 132, 135 and 137 share no line with anything. 134 waits for 133's Notifier to be in the field, the 122/127 shape: a server that refused a blank reason first would make an older Notifier drop its held rejections. 132 and 140 are `ready-for-human` - 132 needs six facts only the store has, 140 a decision about a probe whose cost is deliberate. The refactors are structural, one commit each: 141 goes before 142 because both rewrite `server.py`'s import block, 143 after 142 for the `CLAUDE.md` rows both edit, and 146 after 144 for adjacent lines in `installer.py`; 145 is independent. Audit section 4's "ticket-sized" items 8-18 are not filed here.

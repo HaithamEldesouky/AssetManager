@@ -45,12 +45,16 @@ from datetime import datetime
 # failure `_asset_key_sql`'s own comment records.
 from register_assets import _asset_key_sql
 
+# The System Log's writer and the Lookup Sheet's reader, imported from the
+# siblings that define them since #319 rather than handed over by server.py,
+# which only imported them to pass them on.
+from server_log import _log_event
+from server_lookup import _load_lookup_table
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there and
 # here as one thing.
 get_db = None
-_log_event = None
-_load_lookup_table = None
 _storekeeper_name = None
 _storekeeper_actor = None
 _admin_password_ok = None
@@ -63,7 +67,7 @@ MODIFIABLE = None
 _MODIFY_COLS = None
 
 
-def bind(*, get_db, log_event, load_lookup_table, storekeeper_name,
+def bind(*, get_db, storekeeper_name,
          storekeeper_actor, admin_password_ok, storekeeper_can_cancel,
          within_auto_approve_cancel_window, modify_detail, txn_text_max,
          txn_name_max, modifiable, modify_cols):
@@ -75,7 +79,9 @@ def bind(*, get_db, log_event, load_lookup_table, storekeeper_name,
     to read rather than a search of the file. It is longer than the Assets
     register's because a Transaction is written against more of the server than
     an asset row is - the Lookup Sheet, the Storekeeper's name and switch, the
-    admin password and the System Log all have a say in one.
+    admin password and the System Log all have a say in one. The Lookup Sheet
+    and the System Log are imported above since #319, being siblings' rather
+    than `server.py`'s.
 
     What is bound here is module state, so a process holding **two** server
     modules leaves this one pointing at whichever imported it last. A real
@@ -86,12 +92,10 @@ def bind(*, get_db, log_event, load_lookup_table, storekeeper_name,
     # and the moved code calls it bare - so the module global is set the one
     # way left rather than the name being spelt differently on each side.
     globals()["get_db"] = get_db
-    global _log_event, _load_lookup_table, _storekeeper_name
+    global _storekeeper_name
     global _storekeeper_actor, _admin_password_ok, _storekeeper_can_cancel
     global _within_auto_approve_cancel_window, _modify_detail
     global _TXN_TEXT_MAX, _TXN_NAME_MAX, MODIFIABLE, _MODIFY_COLS
-    _log_event = log_event
-    _load_lookup_table = load_lookup_table
     _storekeeper_name = storekeeper_name
     _storekeeper_actor = storekeeper_actor
     _admin_password_ok = admin_password_ok
@@ -132,6 +136,12 @@ def _create_transaction(data, timestamp=None, actor=None):
     """
     if not data.get('team_member') or not data.get('direction'):
         return {"error": "Missing required fields"}, 400
+    # The same two words _modify_transaction refuses anything else of (#307).
+    # /stats counts on 'Out Store', so a row with any other direction would be
+    # Pending forever and counted nowhere.
+    if data['direction'] not in ("Out Store", "In Store"):
+        return {"error": "Direction must be Out Store or In Store.",
+                "code": "bad_direction"}, 400
     if not data.get('serial_number') and not data.get('asset_number'):
         return {"error": "Provide at least Serial Number or Asset Number"}, 400
 
@@ -195,14 +205,18 @@ def _create_transaction(data, timestamp=None, actor=None):
     # spelling rather than the caller's - the same correction rule 6 makes to
     # the two identifiers and the type, and for the same reason: this column is
     # read back by people and filtered on by clients that compare it as a
-    # string. An Engineer who is not on the list keeps what was sent, there
-    # being nothing to correct it against.
+    # string. A name no Engineer holds is refused (#307): no Notifier polls for
+    # it, so the row would never be answered - reached by the API directly and
+    # by a Storekeeper's offline buffer naming an Engineer removed meanwhile.
     auto_row = conn.execute(
         "SELECT name, auto_approve FROM team_members WHERE name=?",
         (data['team_member'],)
     ).fetchone()
-    if auto_row:
-        data['team_member'] = auto_row['name']
+    if not auto_row:
+        conn.close()
+        return {"error": "No engineer is named %s." % data['team_member'],
+                "code": "bad_member"}, 400
+    data['team_member'] = auto_row['name']
     auto_approve = bool(auto_row and auto_row['auto_approve'])
     now_iso = datetime.now().isoformat()
     stamp   = timestamp or now_iso
@@ -528,6 +542,20 @@ def _modify_transaction(tid, fields, actor="Admin (Server GUI)",
         if not new["team_member"]:
             return {"error": "An engineer is required.",
                     "code": "bad_member"}, 400
+        # Checked against team_members only when the Engineer changes (#307),
+        # for the reason rule 6 below runs only on a changed identifier: an
+        # Engineer removed after the row was written must not block correcting
+        # its notes. A changed name is spelt the Engineer's way, as creation
+        # spells it.
+        if new["team_member"] != row["team_member"]:
+            member = conn.execute(
+                "SELECT name FROM team_members WHERE name=?",
+                (new["team_member"],)).fetchone()
+            if member is None:
+                return {"error": "No engineer is named %s."
+                                 % new["team_member"],
+                        "code": "bad_member"}, 400
+            new["team_member"] = member["name"]
         # Rule 5, which a correction can break in a way a creation cannot: the
         # row had one, and blanking the field would leave a Transaction naming
         # no asset at all.
@@ -552,26 +580,48 @@ def _modify_transaction(tid, fields, actor="Admin (Server GUI)",
         # row to be Auto-Accepted in 24 hours. A changed identifier is a new
         # claim about which asset moved, and goes through the same gate any
         # creation does.
-        if (new["asset_number"], new["serial_number"]) != (
-                row["asset_number"], row["serial_number"]):
+        #
+        # A changed Asset Type is a claim about the asset as well (#308), and
+        # one the sheet answers: a type-only correction skipped it entirely and
+        # saved "Spaceship". It is refused rather than corrected - the caller
+        # typed a type on purpose, and saving a different one than they asked
+        # for would report success for an edit that did not happen. Only a
+        # *changed* type, for the reason above, and only an asset the sheet
+        # holds: an empty sheet skips the check as creation does.
+        ids_changed = (new["asset_number"], new["serial_number"]) != (
+            row["asset_number"], row["serial_number"])
+        type_changed = new["asset_type"] != row["asset_type"]
+        if ids_changed or type_changed:
             table = _load_lookup_table()
             if table:
-                entry = (table.get(new["asset_number"].lower())
-                         or table.get(new["serial_number"].lower()))
-                if not entry:
+                entry = (table.get((new["asset_number"] or "").lower())
+                         or table.get((new["serial_number"] or "").lower()))
+                if not entry and ids_changed:
                     return {"error": "Asset not in the lookup sheet: %s"
                                      % (new["asset_number"]
                                         or new["serial_number"]),
                             "code": "not_in_lookup"}, 400
-                new["asset_number"]  = (entry.get("asset_number")
-                                        or new["asset_number"])
-                new["serial_number"] = (entry.get("serial_number")
-                                        or new["serial_number"])
-                if entry.get("asset_type"):
-                    new["asset_type"] = entry["asset_type"]
-                if entry.get("asset_model"):
-                    new["asset_model"] = entry["asset_model"]
+                sheet_type = (entry or {}).get("asset_type") or ""
+                if (type_changed and sheet_type
+                        and str(new["asset_type"] or "").lower()
+                        != sheet_type.lower()):
+                    return {"error": "The lookup sheet records %s as %s - "
+                                     "the Asset Type must be %s."
+                                     % (new["asset_number"]
+                                        or new["serial_number"],
+                                        sheet_type, sheet_type),
+                            "code": "bad_type"}, 400
+                if entry and ids_changed:
+                    new["asset_number"]  = (entry.get("asset_number")
+                                            or new["asset_number"])
+                    new["serial_number"] = (entry.get("serial_number")
+                                            or new["serial_number"])
+                    if entry.get("asset_model"):
+                        new["asset_model"] = entry["asset_model"]
+                if sheet_type:
+                    new["asset_type"] = sheet_type
 
+        if ids_changed:
             # The same guard creation has, minus this row itself: pointing a
             # correction at an asset that already has a Pending Transaction
             # would leave two open rows for one asset, which is the state that
@@ -614,10 +664,16 @@ def _modify_transaction(tid, fields, actor="Admin (Server GUI)",
     # Empty where nothing changed, so a "no field changed" entry gets no
     # `data` and `_log_diff` falls through to `detail` for it exactly as it
     # already does for every other event with nothing to read structurally.
-    detail, changes, dropped = _modify_detail(tid, row, new)
+    detail, changes, dropped, moved = _modify_detail(tid, row, new)
     _log_event("transaction.modified", detail,
                actor=actor, level="warn", address=address,
                data={"changes": changes, "dropped": dropped}
                     if changes else None)
+    # `changed` (#308): the columns that moved, read off the same diff and
+    # uncut by the log line's room. Empty
+    # is a correction the sheet resolved back to what the row already held -
+    # a 200 that saved nothing, which the windows say rather than closing as
+    # if it had.
     return {"status": "modified", "id": tid,
-            "fields": {k: new[k] for k in _MODIFY_COLS}}, 200
+            "fields": {k: new[k] for k in _MODIFY_COLS},
+            "changed": moved}, 200

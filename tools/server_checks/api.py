@@ -6,7 +6,7 @@ read - the staged server, the sources, ok()/bad()/eq() - comes from
 server_checks.stage, which builds the one staging tree at import.
 """
 import os
-from server_checks.stage import (IM, M, add_txn, eq, fresh_db, head,
+from server_checks.stage import (SK, IM, M, add_txn, eq, fresh_db, head,
                                  read_server_cfg, stored_form,
                                  write_server_cfg)
 
@@ -31,7 +31,7 @@ def check_api_is_reachable():
     eq("GET /health answers", r.status_code, 200)
     eq("it counts the scratch database's rows", r.get_json().get("total"), 2)
 
-    r = c.get("/stats")
+    r = c.get("/stats", headers=SK())
     eq("GET /stats answers", r.status_code, 200)
     eq("both rows are Pending", r.get_json().get("pending"), 2)
 

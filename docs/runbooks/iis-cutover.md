@@ -188,6 +188,18 @@ what `install-iis.ps1` probes with and what `update.ps1` health-checks with.
       banner reads OFFLINE over a healthy server, and worse, the GUI finds the
       port it was handed free and starts a second Flask over the same database.
       `install-iis.ps1` writes it now; this checks it landed.
+- [ ] Where the port is shared with other sites by host name (asset-server's 443
+      is), the site's https binding carries **its own** certificate by host name -
+      Require Server Name Indication ticked - and not the port's server-wide
+      default. `netsh http show sslcert` should list `<hostname>:<port>` with the
+      thumbprint of `ssl_cert.pem`. A site left on the default loses its
+      certificate the day another site changes that default, and every client
+      fails closed at once: that took asset-server's clients down for two days in
+      November 2026.
+- [ ] Connected Clients shows each machine at its own address. Several machines at
+      one address is the `AssetManagerClientAddress` rule without its
+      `{REMOTE_ADDR}` condition; `update.ps1` never writes `web.config`, so an
+      install made before that condition existed needs it added by hand.
 - [ ] Neither `server_config.json` nor `iis.json` starts with a BOM. Both are
       written through `Write-JsonFile` in `_deploy.ps1`, which is trap six's
       answer; this checks the file on disk rather than the writer.

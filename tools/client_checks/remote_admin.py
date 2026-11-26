@@ -184,6 +184,21 @@ def check_the_notifier_remote_admin_shows_only_what_the_password_opens():
                     "/clients": SHUT_CLIENTS})
         eq("a Manage Transaction History password shows that alone", w.opens,
            ("history", "import"))
+
+        # The list is read with the password the row actions send (#301):
+        # `GET /transactions` answers by credential since ADR-0027, in a JSON
+        # body as `GET /admin/server_config` takes it.
+        read = []
+
+        def listing(method, url, **kw):
+            read.append((method, url.split("127.0.0.1:1")[-1],
+                         kw.get("json"), kw.get("params")))
+            return _Answer(500)
+        NR.api = listing
+        w._load_rows()
+        eq("and its history list is read with that password", read,
+           [("get", "/transactions", {"password": "delegated"},
+             {"include_cancelled": 1})])
         w.win.destroy()
 
         # #171's own leg, widened by #172, #173 and #174: one capability -
@@ -899,6 +914,15 @@ def check_the_notifier_remote_admin_commands_a_client():
         else:
             bad("a queued command left the list as it was: %r"
                 % ([p for m, p, b in sent],))
+        # #313: the re-read straight after the command used to overwrite the
+        # command's own line with "Re-read.", so Log Off said nothing about
+        # having queued. The negative half: Refresh on its own still says
+        # Re-read, so the line is the caller's rather than fixed to one word.
+        eq("after Log Off the line still says the command queued (#313)",
+           w.err.cget("text"), "✓  Queued.")
+        w.clients.reload()
+        eq("  and a plain Refresh still says it re-read",
+           w.err.cget("text"), "✓  Re-read.")
 
         # With nothing selected: a refusal rather than a row picked for them.
         w.clients.tree.selection_remove(*w.clients.tree.selection())
@@ -962,4 +986,169 @@ def check_the_notifier_remote_admin_commands_a_client():
         root.update()
     finally:
         NR.api = saved
+        quiesce(root)
+
+
+def check_the_correct_window_says_when_nothing_changed():
+    """#308: a 200 whose `changed` is empty keeps the Correct window open.
+
+    An identifier edit the sheet resolves back to the row's own values is
+    saved and moves nothing, and the window closed as if it had corrected
+    the row. The negative halves: a real change still closes it, and a
+    server that predates `changed` closes it as it always did.
+    """
+    head("the Correct window says when nothing changed (#308)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    class _Answer(object):
+        def __init__(self, body):
+            self.status_code, self.ok, self._body = 200, True, body
+
+        def json(self):
+            return self._body
+
+    txn = {"id": 7, "asset_number": "IT-0007", "serial_number": "SN-7",
+           "asset_type": "Laptop", "team_member": "Brian Dawson",
+           "direction": "Out Store", "timestamp": "2026-01-01T10:00:00",
+           "notes": ""}
+
+    root = tk.Tk()
+    root.withdraw()
+    saved = NR.api
+    try:
+        def submit(body):
+            NR.api = lambda method, url, **kw: _Answer(body)
+            done = []
+            w = NR.RemoteCorrectionWindow(root, "http://127.0.0.1:1",
+                                          "delegated", txn,
+                                          on_done=lambda: done.append(1))
+            w.fields["serial_number"].delete(0, "end")
+            w.fields["serial_number"].insert(0, "sn-7")
+            w._submit()
+            root.update()
+            return w, done
+
+        w, done = submit({"status": "modified", "id": 7, "changed": []})
+        eq("an empty `changed` leaves the window open",
+           (bool(w.win.winfo_exists()), done), (True, []))
+        eq("  and says nothing changed",
+           "Nothing changed" in w.err.cget("text"), True)
+        w.win.destroy()
+
+        w, done = submit({"status": "modified", "id": 7,
+                          "changed": ["serial_number"]})
+        eq("a real change closes the window", done, [1])
+
+        w, done = submit({"status": "modified", "id": 7})
+        eq("a server with no `changed` closes it as before", done, [1])
+    finally:
+        NR.api = saved
+        quiesce(root)
+
+
+def check_the_remote_admin_prompt_refuses_an_empty_answer():
+    """#310: a prompt that asks for text keeps its window open on an empty OK.
+
+    Cancel Transaction, Rename Engineer, Set Own Password and Reject a
+    proposal all ask through the one `_prompt`, and each read the "" it handed
+    back as backing out - so OK on an empty field closed the window, sent
+    nothing and said nothing. The real `_prompt` is driven here, not replaced:
+    its `wait_window` is a nested event loop, so the clicks are queued on
+    `after()` before it is called, and anything left open is destroyed so a
+    failed leg cannot hang the gate.
+
+    The negative halves: a typed answer still closes it and comes back
+    stripped, Cancel still returns None, and a yes/no question - no field -
+    still closes on OK with True.
+    """
+    head("the Remote Admin prompt refuses an empty answer (#310)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        w = NR.RemoteAdminWindow(root, "http://127.0.0.1:1")
+        root.update_idletasks()
+
+        def kids(win):
+            out = []
+            for c in win.winfo_children():
+                out.append(c)
+                out.extend(kids(c))
+            return out
+
+        def dialog(title):
+            found = [c for c in w.win.winfo_children()
+                     if isinstance(c, tk.Toplevel) and c.winfo_exists()
+                     and c.title() == title]
+            return found[0] if found else None
+
+        def button(dlg, text):
+            for c in kids(dlg):
+                if isinstance(c, tk.Button) and c.cget("text") == text:
+                    return c
+            return None
+
+        def entry(dlg):
+            for c in kids(dlg):
+                if isinstance(c, tk.Entry):
+                    return c
+            return None
+
+        def refusal(dlg):
+            return [c.cget("text") for c in kids(dlg)
+                    if isinstance(c, tk.Label)
+                    and "required" in str(c.cget("text"))]
+
+        def drive(title, field, secret, steps):
+            """Call the real `_prompt`, with `steps(dlg)` run inside it."""
+            seen = {}
+
+            def go():
+                dlg = dialog(title)
+                try:
+                    if dlg is None:
+                        seen["missing"] = True
+                    else:
+                        steps(dlg, seen)
+                finally:
+                    dlg = dialog(title)
+                    if dlg is not None:
+                        dlg.destroy()
+
+            root.after(80, go)
+            got = w._prompt(title, "Why?", field, secret=secret)
+            return got, seen
+
+        def empty_then_typed(dlg, seen):
+            button(dlg, "OK").invoke()
+            root.update_idletasks()
+            seen["open"] = bool(dlg.winfo_exists())
+            seen["said"] = refusal(dlg)
+            entry(dlg).insert(0, "  not mine  ")
+            button(dlg, "OK").invoke()
+
+        for secret in (False, True):
+            name = "a secret prompt" if secret else "a prompt"
+            got, seen = drive("Ask", True, secret, empty_then_typed)
+            eq("%s with an empty answer stays open" % name,
+               (seen.get("missing"), seen.get("open")), (None, True))
+            eq("  and shows one line saying an answer is required",
+               len(seen.get("said") or []), 1)
+            eq("  and a typed answer then closes it, stripped", got,
+               "not mine")
+
+        got, seen = drive("Ask", True, False,
+                          lambda dlg, s: button(dlg, "Cancel").invoke())
+        eq("Cancel still backs out with None", got, None)
+
+        got, seen = drive("Sure?", False, False,
+                          lambda dlg, s: button(dlg, "OK").invoke())
+        eq("a yes/no question still closes on OK with True", got, True)
+        w.win.destroy()
+    finally:
         quiesce(root)

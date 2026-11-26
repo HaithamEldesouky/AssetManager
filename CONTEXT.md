@@ -80,7 +80,7 @@ Correcting the name an Engineer is recorded under, at the Server GUI and by the 
 _Avoid_: change name, edit name, update member, re-key
 
 **Storekeeper**:
-The single person who holds the store and records every Transaction on an Engineer's behalf. Never the recipient of a Transaction, which is why they are a named setting rather than a row in `team_members`: a row would put them in every Engineer dropdown. The Admin sets the name in the Server GUI's Manage Users window; it is recorded on every Transaction that installation submits, and the System Log attributes the act to `<name> (Storekeeper)`. There is no password on it — the Storekeeper app is known by the installation that checked in, not by a login.
+The single person who holds the store and records every Transaction on an Engineer's behalf. Never the recipient of a Transaction, which is why they are a named setting rather than a row in `team_members`: a row would put them in every Engineer dropdown. The Admin sets the name in the Server GUI's Manage Users window; it is recorded on every Transaction that installation submits, and the System Log attributes the act to `<name> (Storekeeper)`. There is no password on it and no logon — the Storekeeper app is known by the installation that checked in, and what it sends the Asset Server is a Storekeeper Session the Admin opened at that installation.
 _Avoid_: operator, clerk, admin
 
 **Admin**:
@@ -108,7 +108,7 @@ An optional password on one named action, held by whoever the Admin gave it to. 
 _Avoid_: delegated password, action password, sub-password, second admin password, role
 
 **Door**:
-The credential one endpoint asks for, declared at the route in `server.py` and stated nowhere else. Every route has one - no credential at all, the admin password, an Engineer's Own Password, or one named Capability Password - and a route declaring none is refused by the gate rather than served, so an endpoint that is open on purpose reads differently in the source from one whose author forgot. The declaration does not perform the check; the checks stay where they are and the gate holds the two against each other.
+The credential one endpoint asks for, declared at the route in `server.py` and stated nowhere else. Every route has one - no credential at all, the admin password, an Engineer's Own Password, one named Capability Password, a Mobile Session (a phone's sign-in itself asks for the Own Password alone, the admin password does not open it, and every other `/mobile/v1` route asks for the Mobile Session), a Desktop Session (Confirm, Reject and Pending require one - ADR-0026), or the Storekeeper Session (recording a Transaction, the counts and the export require it - ADR-0027; reading Transactions answers by whichever credential is sent) - and a route declaring none is refused by the gate rather than served, so an endpoint that is open on purpose reads differently in the source from one whose author forgot. The declaration does not perform the check; the checks stay where they are and the gate holds the two against each other.
 _Avoid_: guard, auth check, middleware, decorator, gate, permission
 
 **Server Administration**:
@@ -179,8 +179,24 @@ _Avoid_: the server, the backend, the API server, the host, master
 One installation of the Notifier or the Storekeeper on one machine, identified by an identifier it generates once and keeps in its own configuration. Not the machine and not the person: the same laptop reinstalled is a second Client, because nothing connects the two, and a renamed laptop is still the first one.
 _Avoid_: installation, node, agent, endpoint, device, machine, instance
 
+**Mobile Notifier**:
+The Notifier on an Engineer's Android phone, cut down to three things: signing in as that Engineer, Confirming or Rejecting their own Pending Transactions, and reading their own history. It is not a Client: it never Checks in, never collects a Command and is never updated by the Asset Server, so what it is promised is a fixed contract rather than whatever the server does this release (ADR-0023). The desktop Notifier stays the full app and the one that alerts.
+_Avoid_: Android client, mobile app, phone app, device, handset
+
+**Mobile Session**:
+One sign-in of one Engineer on one Mobile Notifier, opened by their Own Password and ended by logging out, by the Engineer's Own Password changing, by the Admin setting a Temporary Own Password, by the Engineer being removed, or by the Admin revoking it. An Engineer may hold several at once, one per phone. Being bound to the Engineer's id, a Mobile Session survives a Rename (ADR-0024).
+_Avoid_: token, login, device registration, pairing
+
+**Desktop Session**:
+One logon of one Engineer on one desktop Notifier, the credential that Notifier Confirms, Rejects and reads its Pending Transactions with. Opened by the Engineer's Own Password, or by the admin password for an Engineer who has none, and ended by Log off and by every ending a Mobile Session has, but never by disuse. Distinct from the Client: the Client is the installation, and the Desktop Session is who is logged on at it (ADR-0026). Required on every Confirm, Reject and Pending read since #298, which removed the **Require a Desktop Session** switch and the open form with it.
+_Avoid_: token, login, desktop token, client credential
+
+**Storekeeper Session**:
+The credential the Storekeeper app records, reads and exports Transactions with. Opened once at the store machine by an Admin with the admin password - the Storekeeper never types one - and held by that installation's Windows account. One at a time: opening another ends it, and so does the Admin revoking it. Never ended by disuse, and not by the admin password changing. Belongs to no Engineer, so no Engineer's ending reaches it (ADR-0027). Required on every record, export and count read since #303, which removed the **Require a Storekeeper Session** switch and the open form with it.
+_Avoid_: storekeeper login, storekeeper password, store token, client credential
+
 **Origin**:
-Where a Transaction's Confirm or Reject was given: `desktop`, or `auto` for Auto-Approve and Auto-Accept. Decided by the Asset Server from the door the answer came through, never taken from what the caller says about itself, and shown beside the state wherever a decided Transaction is read.
+Where a Transaction's Confirm or Reject was given: `desktop`, `mobile`, or `auto` for Auto-Approve and Auto-Accept. Decided by the Asset Server from the door the answer came through, never taken from what the caller says about itself, and shown beside the state wherever a decided Transaction is read.
 _Avoid_: source, channel, decided via, platform
 
 **Check-in**:

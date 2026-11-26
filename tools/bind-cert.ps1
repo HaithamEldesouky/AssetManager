@@ -41,7 +41,9 @@
 
 .PARAMETER KeyPath
     Its private key. Defaults to <InstallDir>\ssl_key.pem. Never travels: it is
-    read here, on the machine it was generated on, and nowhere else.
+    read here, on the machine it was generated on, and nowhere else. Needed
+    only to import: where LocalMachine\My already holds the certificate with
+    its key, as install-iis.ps1 leaves it, the file may be gone.
 
 .PARAMETER ConfigPath
     A deploy.json elsewhere. See tools/deploy.example.json.
@@ -94,7 +96,18 @@ if (-not (Test-Path $InstallDir)) { Fail "No such directory: $InstallDir" }
 if (-not $CertPath) { $CertPath = Join-Path $InstallDir "ssl_cert.pem" }
 if (-not $KeyPath)  { $KeyPath  = Join-Path $InstallDir "ssl_key.pem" }
 if (-not (Test-Path $CertPath)) { Fail "No certificate at $CertPath." }
-if (-not (Test-Path $KeyPath))  { Fail "No private key at $KeyPath." }
+# Import-CertPair reads the key file only when the store lacks the pair, so
+# refuse here on the same condition rather than on the file alone: an install
+# whose ssl_key.pem was never written, or was cleaned up after the import,
+# still has everything a rebind needs.
+if (-not (Test-Path $KeyPath)) {
+    $leaf = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $CertPath
+    if (-not (Get-ChildItem Cert:\LocalMachine\My |
+              Where-Object { $_.Thumbprint -eq $leaf.Thumbprint -and $_.HasPrivateKey })) {
+        Fail ("No private key at $KeyPath, and LocalMachine\My does not hold " +
+              "$($leaf.Thumbprint) with its key either.")
+    }
+}
 
 # The site comes from the record install-iis.ps1 left of what it bound, which
 # is the same file update.ps1 resolves its host from and server.py's _iis_host

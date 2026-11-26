@@ -7,7 +7,7 @@ server_checks.stage, which builds the one staging tree at import.
 """
 import ast
 
-from server_checks.stage import (M, SRC, bad, head, ok, stage_import)
+from server_checks.stage import (M, SRC, bad, eq, head, ok, stage_import)
 
 
 
@@ -66,7 +66,7 @@ def check_every_route_declares_the_credential_it_wants():
     reaches fails here too. Before this, an absent line was how an intentionally
     open route (ADR-0002) and a forgotten one both read.
 
-    The negative half is the route count and the five declaration kinds: a run
+    The negative half is the route count and the eight declaration kinds: a run
     that enumerated nothing, or that found no capability route left to check,
     would otherwise report a clean sweep for ever.
     """
@@ -111,7 +111,8 @@ def check_every_route_declares_the_credential_it_wants():
         ok("every declaration belongs to a route")
 
     # ── the three fixed credentials cannot be read as capability names ──
-    fixed = (M.DOOR_OPEN, M.DOOR_ADMIN, M.DOOR_OWN)
+    fixed = (M.DOOR_OPEN, M.DOOR_ADMIN, M.DOOR_OWN, M.DOOR_SIGNIN,
+             M.DOOR_MOBILE, M.DOOR_DESKTOP, M.DOOR_STOREKEEPER)
     clash = sorted(set(fixed) & set(M.CAPABILITIES))
     if clash:
         bad("%s is both a fixed credential and a capability name - a "
@@ -142,7 +143,8 @@ def check_every_route_declares_the_credential_it_wants():
     print("        door helpers: %s"
           % ", ".join("%s -> %s" % (h, c) for h, c in sorted(helpers.items())))
 
-    seen = {"open": 0, "admin": 0, "own": 0, "capability": 0, "optional": 0}
+    seen = {"open": 0, "admin": 0, "own": 0, "capability": 0, "optional": 0,
+            "mobile": 0, "desktop": 0, "storekeeper": 0}
     mismatched = []
     for name in sorted(routes):
         if name not in M.ROUTE_DOORS:
@@ -171,10 +173,56 @@ def check_every_route_declares_the_credential_it_wants():
                     "a capability password would open it" % name)
         elif cred == M.DOOR_OWN:
             seen["own"] += 1
-            if "password_matches" not in called:
+            # desktop_login checks the stored hash itself, under the phone's
+            # lock-out, which the route must not step round (ADR-0026).
+            if not called & {"password_matches", "desktop_login"}:
                 mismatched.append(
                     "%s declares own and never checks an Engineer's stored "
                     "hash" % name)
+        elif cred == M.DOOR_SIGNIN:
+            seen["mobile"] += 1
+            if "login" not in called:
+                mismatched.append(
+                    "%s declares a phone sign-in and never calls "
+                    "server_mobile.login" % name)
+            if called & {"_admin_password_ok", "_remote_admit",
+                         "_remote_authorise"}:
+                mismatched.append(
+                    "%s declares a phone sign-in and reaches the admin or "
+                    "capability channel - neither signs a phone in" % name)
+        elif cred == M.DOOR_MOBILE:
+            seen["mobile"] += 1
+            if "_mobile_gate" not in called:
+                mismatched.append(
+                    "%s declares a Mobile Session token and never asks "
+                    "_mobile_gate" % name)
+            if called & {"_admin_password_ok", "_remote_admit",
+                         "_remote_authorise"}:
+                mismatched.append(
+                    "%s declares a Mobile Session token and reaches the admin "
+                    "or capability channel" % name)
+        elif cred == M.DOOR_DESKTOP:
+            seen["desktop"] += 1
+            if "_desktop_gate" not in called:
+                mismatched.append(
+                    "%s declares a Desktop Session token and never asks "
+                    "_desktop_gate" % name)
+            if called & {"_admin_password_ok", "_remote_admit",
+                         "_remote_authorise", "password_matches"}:
+                mismatched.append(
+                    "%s declares a Desktop Session token and reaches a "
+                    "password check" % name)
+        elif cred == M.DOOR_STOREKEEPER:
+            seen["storekeeper"] += 1
+            if "_storekeeper_gate" not in called:
+                mismatched.append(
+                    "%s declares a Storekeeper Session token and never asks "
+                    "_storekeeper_gate" % name)
+            if called & {"_admin_password_ok", "_remote_admit",
+                         "_remote_authorise", "password_matches"}:
+                mismatched.append(
+                    "%s declares a Storekeeper Session token and reaches a "
+                    "password check" % name)
         else:
             seen["capability"] += 1
             asked = _capability_asked(body, helpers)
@@ -202,7 +250,8 @@ def check_every_route_declares_the_credential_it_wants():
     else:
         ok("every open route states why it is open")
     print("        open %(open)d  admin %(admin)d  own %(own)d  "
-          "capability %(capability)d  "
+          "capability %(capability)d  mobile %(mobile)d  "
+          "desktop %(desktop)d  storekeeper %(storekeeper)d  "
           "(optional %(optional)d)" % seen)
     thin = sorted(k for k, v in seen.items() if not v)
     if thin:
@@ -210,7 +259,37 @@ def check_every_route_declares_the_credential_it_wants():
             "%s passed by finding nothing" % (", ".join(thin),
                                               ", ".join(thin)))
     else:
-        ok("all five declaration kinds were exercised")
+        ok("all eight declaration kinds were exercised")
+
+
+def check_no_fixed_door_may_be_optional():
+    """`optional` on a fixed door is refused, every one of them.
+
+    A fixed door either is open or is not, and `optional` on one would read
+    as a guarded route with a hole in it. DOOR_DESKTOP and DOOR_STOREKEEPER
+    were the exceptions while their routes served an open form beside the
+    session, until #298 and #303 removed it (ADR-0026, ADR-0027).
+    `GET /transactions` is the capability door that stays declared optional:
+    a password or a token opens it, and a request with neither is refused.
+    """
+    head("no fixed door may be optional")
+    for cred in (M.DOOR_ADMIN, M.DOOR_OWN, M.DOOR_SIGNIN, M.DOOR_MOBILE,
+                 M.DOOR_DESKTOP, M.DOOR_STOREKEEPER):
+        try:
+            M.door(cred, optional=True)
+            bad("door(%r, optional=True) was accepted" % cred)
+        except ValueError:
+            ok("door(%r, optional=True) is refused" % cred)
+    for view in ("get_pending", "confirm_transaction", "reject_transaction"):
+        eq("%s declares a Desktop Session, not optional" % view,
+           M.ROUTE_DOORS.get(view), (M.DOOR_DESKTOP, "", False))
+    eq("auth_logout declares a Desktop Session, not optional",
+       M.ROUTE_DOORS.get("auth_logout"), (M.DOOR_DESKTOP, "", False))
+    for view in ("create_transaction", "get_stats", "export_all"):
+        eq("%s declares a Storekeeper Session, not optional" % view,
+           M.ROUTE_DOORS.get(view), (M.DOOR_STOREKEEPER, "", False))
+    eq("get_transactions declares manage_records, optional",
+       M.ROUTE_DOORS.get("get_transactions"), ("manage_records", "", True))
 
 
 # Three routes read the credential under another key, and five parse a field
@@ -220,6 +299,7 @@ def check_every_route_declares_the_credential_it_wants():
 _PW_KEY = {"admin_change_password": "current_password",
            "auth_change_password": "current_password"}
 _PROBE_BODY = {"admin_change_password": {"new_password": "doors-admin-209"},
+               "auth_session": {"name": "Brian Dawson"},
                "auth_change_password": {"name": "Brian Dawson",
                                         "new_password": "doors-own-209"},
                "cancel_transaction": {"id": 1},
@@ -293,6 +373,11 @@ def _probe_every_door(mod, admin, cappw):
         for token, val in _PROBE_PATH.items():
             path = path.replace(token, val)
         post = "POST" in rule.methods
+        # POST /auth/session shares the phone's lock-out, and this probe sends
+        # it more wrong passwords than the lock allows: the fifth would answer
+        # 429 and read as a door that accepted a capability password.
+        mod.server_mobile._failures.clear()
+        mod.server_mobile._locked_until.clear()
         with mod.app.test_client() as c:
             fn = c.post if post else c.get
             return fn(path, json=body).status_code
@@ -301,6 +386,13 @@ def _probe_every_door(mod, admin, cappw):
     seen = {"open": 0, "admin": 0, "own": 0, "capability": 0}
     probed = 0
     for view, (cred, _why, optional) in sorted(mod.ROUTE_DOORS.items()):
+        if cred in (mod.DOOR_SIGNIN, mod.DOOR_MOBILE, mod.DOOR_DESKTOP,
+                    mod.DOOR_STOREKEEPER):
+            # None answers to a password in the body: a phone's sign-in
+            # takes an Engineer's name beside it and refuses the admin
+            # password, and the rest take a bearer token. The `mobile` group
+            # drives all of them the way they are actually called.
+            continue
         for rule in rules.get(view, []):
             probed += 1
             tag = "%s %s" % ("POST" if "POST" in rule.methods else "GET",
@@ -315,7 +407,11 @@ def _probe_every_door(mod, admin, cappw):
                                     "(%d/%d/%d)" % (tag, none_, wrong, right))
             else:
                 if optional:
-                    if none_ == 401:
+                    # GET /transactions is declared optional for the
+                    # password it still takes, but a request with no
+                    # credential at all is refused 401 session_required
+                    # since #298 (the mobile group asserts the code).
+                    if none_ == 401 and rule.rule != "/transactions":
                         bad_rows.append("%s declares %s and is marked open "
                                         "until a password is offered, and "
                                         "refused a body carrying none"
@@ -365,3 +461,44 @@ def _probe_every_door(mod, admin, cappw):
             "by finding nothing" % (", ".join(thin), ", ".join(thin)))
     else:
         ok("every declaration kind was probed")
+
+
+# The nine routes that read `request.json`, which raises on a request with no
+# JSON content type and answered Flask's 415 HTML page instead of the route's
+# own refusal (#314).
+_BODILESS = (("POST", "/admin/verify"), ("POST", "/auth/verify"),
+             ("POST", "/reject/1"), ("POST", "/clients/checkin"),
+             ("POST", "/clients/push_cert"), ("POST", "/admin/change_password"),
+             ("GET", "/admin/server_config"), ("POST", "/admin/mail"),
+             ("POST", "/admin/notify_rules"))
+
+
+def check_a_request_with_no_body_is_refused_in_json():
+    """No body and no content type reaches the route's own refusal. #314.
+
+    Each route is sent nothing at all, the way curl sends a bare `-X POST`,
+    and must answer a 4xx that is not 415, as JSON carrying a `code`. The
+    negative half is the probe itself: the same request with a JSON body that
+    the route refuses for the same reason must answer the same status, so a
+    route that 415s both ways cannot pass by agreeing with itself.
+    """
+    head("a request with no JSON body is refused in JSON")
+    mod, _ = stage_import("doors_bodiless", {})
+    mod.init_db()
+    for method, path in _BODILESS:
+        tag = "%s %s" % (method, path)
+        with mod.app.test_client() as c:
+            fn = c.post if method == "POST" else c.get
+            r = fn(path)
+            with_body = fn(path, json={}).status_code
+        body = r.get_json(silent=True)
+        if r.status_code == 415 or not 400 <= r.status_code < 500:
+            bad("%s with no body answered %d" % (tag, r.status_code))
+        elif not isinstance(body, dict) or not body.get("code"):
+            bad("%s with no body answered %d without a JSON code: %r"
+                % (tag, r.status_code, r.get_data(as_text=True)[:80]))
+        else:
+            ok("%s with no body answered %d %s"
+               % (tag, r.status_code, body["code"]))
+        eq("%s answers a bodiless request as it answers an empty one" % tag,
+           r.status_code, with_body)

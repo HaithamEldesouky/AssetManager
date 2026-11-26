@@ -481,7 +481,7 @@ def check_every_window_this_console_opens_takes_the_guard():
 
 
 def check_manage_records_names_where_a_decision_was_answered():
-    """`Confirmed (auto)` in the state column, as the Notifier says it (#283).
+    """`Confirmed (mobile)` in the state column, as the Notifier says it (#283).
 
     `origin` is NULL on a row decided before 106, and a row is a
     `sqlite3.Row`, so what is read here is the column and not a dict key.
@@ -490,7 +490,7 @@ def check_manage_records_names_where_a_decision_was_answered():
     import gui_records as GR
     fresh_db()
     db = M.get_db()
-    for origin in ("auto", "desktop", None):
+    for origin in ("mobile", "auto", "desktop", None):
         db.execute("INSERT INTO transactions (asset_number, serial_number, "
                    "asset_type, team_member, direction, timestamp, confirmed, "
                    "origin) VALUES ('A', 'S', 'Laptop', 'Brian Dawson', "
@@ -499,5 +499,5 @@ def check_manage_records_names_where_a_decision_was_answered():
     got = [GR._decided(r, "Confirmed") for r in
            db.execute("SELECT * FROM transactions ORDER BY id")]
     db.close()
-    eq("auto, desktop and NULL", got,
-       ["Confirmed (auto)", "Confirmed", "Confirmed"])
+    eq("mobile, auto, desktop and NULL", got,
+       ["Confirmed (mobile)", "Confirmed (auto)", "Confirmed", "Confirmed"])

@@ -13,11 +13,11 @@ from datetime import datetime
 # Wire layer shared with the Storekeeper and the installer - see common.py.
 import common
 from common import (api, resolve_server_url, sync_server_cert, MAX_LATER,
-                    TEAM_MEMBERS, _ver_tuple, _load_update_state,
-                    _save_update_state, checkin, forget_client_id, obey,
+                    TEAM_MEMBERS, ver_tuple, load_update_state,
+                    save_update_state, checkin, forget_client_id, obey,
                     trust_next_cert, verify_password,
-                    log_event, ship_log,
-                    report_update_result, _has_client_package, _mark,
+                    log_event, ship_log, fetch_members,
+                    report_update_result, has_client_package, header_badge,
                     origin_suffix)
 # The window kit shared with the Storekeeper and the Server GUI: the two palette
 # tables, the live retint, and the button row that lays itself out against the
@@ -37,7 +37,7 @@ import notifier_pending
 # client rather than reach this one.
 import notifier_remote
 
-APP_VERSION = "2.10.1"   # compared against the server's /version to offer updates
+APP_VERSION = "2.13.2"   # compared against the server's /version to offer updates
 
 # What this app is called on the wire, to /version's client_packages and to
 # /download/client/<key>. The same two words name the zip tools/bundle-client.ps1
@@ -67,6 +67,39 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 # this app exists to prevent. Shipped by nothing and read back by this app
 # alone, so it belongs beside config.json rather than in it.
 ANSWER_BUFFER_PATH = os.path.join(BASE_DIR, "pending_answers.json")
+# The Desktop Session this engineer's logon earned (ADR-0026): the token this
+# Notifier Confirms, Rejects and reads its Pending queue with. Encrypted with
+# DPAPI at current-user scope, in a file of its own: config.json sits in the
+# install folder where another local account may read it, which is the
+# weakness ADR-0002 named. Never in config.json and never in a log line.
+SESSION_PATH = os.path.join(BASE_DIR, "desktop_session.dat")
+
+
+# The DPAPI storing is common.py's since #300, the Storekeeper keeping its own
+# session the same way (rule 10); these bind it to this app's file. Where DPAPI
+# fails nothing is written, and this Notifier carries on holding no session.
+def _session_token():
+    """The Desktop Session held here, or ""."""
+    return common.session_token(SESSION_PATH)
+
+
+def _session_save(token):
+    common.session_save(SESSION_PATH, token)
+
+
+def _session_forget():
+    common.session_forget(SESSION_PATH)
+
+
+def _session_header():
+    """`Authorization: Bearer` where a Desktop Session is held, else nothing.
+
+    Here rather than in common.py's `api`, which the Storekeeper calls too
+    and which would hand this to every route: the header goes on Confirm,
+    Reject and the Pending read (ADR-0026), and otherwise only on the two
+    `/auth` routes that have to know which session they are about.
+    """
+    return common.session_header(SESSION_PATH)
 
 DEFAULT_CFG = {
     "server_url":    "https://asset-server:8081",
@@ -243,19 +276,6 @@ def fetch_permissions(server_url, name):
     return []
 
 
-def fetch_members(server_url):
-    """Return the engineer list from the server's /members (names only).
-    Falls back to the baked-in TEAM_MEMBERS if the server is unreachable."""
-    try:
-        r = api("get", f"{server_url.rstrip('/')}/members", timeout=5)
-        if r.ok:
-            names = [m["name"] for m in r.json() if m.get("name")]
-            if names:
-                return names
-    except Exception:
-        pass
-    return list(TEAM_MEMBERS)
-
 def check_for_update(server_url):
     """Return (latest, download_url, has_package) when the server advertises a
     newer version than APP_VERSION, else None.
@@ -270,10 +290,10 @@ def check_for_update(server_url):
         if r.ok:
             data = r.json()
             latest = data.get("latest", "")
-            if latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION):
+            if latest and ver_tuple(latest) > ver_tuple(APP_VERSION):
                 dl = data.get("download_path", "")
                 url = f"{server_url.rstrip('/')}{dl}" if dl else ""
-                return (latest, url, _has_client_package(data, UPDATE_APP_KEY))
+                return (latest, url, has_client_package(data, UPDATE_APP_KEY))
     except Exception:
         pass
     return None
@@ -637,9 +657,13 @@ class RejectReasonDialog:
         reason_e.focus_set()
         reason_e.bind("<Return>", lambda _: self._confirm())
 
-        tk.Label(body, text="(optional — press Enter or click Reject)",
-                 bg=BG, fg=SUBTEXT,
-                 font=font("micro")).pack(anchor="w", pady=(3, 0))
+        # Required since #310, and this line is where the refusal is said: a
+        # Rejection's reason is the whole of what the Storekeeper is told, and
+        # an empty one used to be sent on and close the dialog.
+        self.hint = tk.Label(body, text="(required — press Enter or click "
+                                        "Reject)",
+                             bg=BG, fg=SUBTEXT, font=font("micro"))
+        self.hint.pack(anchor="w", pady=(3, 0))
 
         # The one row in this app with a width question to answer. Two buttons
         # in equal columns, at short labels if the full ones stop fitting, and
@@ -661,8 +685,11 @@ class RejectReasonDialog:
     def _confirm(self):
         if self._answered:
             return
-        self._answered = True
         reason = self.reason_var.get().strip()
+        if not reason:
+            self.hint.config(text="⚠  A reason is required.", fg=DANGER)
+            return
+        self._answered = True
         self.on_reject(reason)
         self.win.destroy()
 
@@ -948,15 +975,6 @@ class NotificationPopup:
         self._cancel_hide()
         self._hide(deliberate=True)
 
-    def _tick(self):
-        # Stay open until the engineer responds; keep the popup on top.
-        try:
-            self.win.attributes("-topmost", True)
-            self.win.lift()
-        except Exception:
-            return
-        self.win.after(2000, self._tick)
-
     def close(self):
         # The one way out of this popup, whoever resolved the transaction: the
         # engineer's buttons here, or the Dashboard resolving the same id. It
@@ -1020,8 +1038,8 @@ class DashboardWindow:
     storekeeper were nowhere, and what that asset did last meant reading the
     History table with the queue off the screen.
 
-    The History section is unchanged and stays a `ttk.Treeview`. It sorts by
-    column, it is searched, and it is genuinely a table - which is the half of
+    The History section is unchanged and stays a `ttk.Treeview`. It is kept
+    newest first, it is searched, and it is genuinely a table - which is the half of
     076's list decision that says a table stays one.
 
     **The tray popup stays.** It is what happens when this window is closed,
@@ -1086,7 +1104,7 @@ class DashboardWindow:
 
         head = tk.Frame(win, bg=BG)
         head.pack(fill="x", padx=24, pady=(18, 0))
-        _mark(head, BG, ACCENT).pack(side="left")
+        header_badge(head, BG, ACCENT).pack(side="left")
         tk.Label(head, text="Asset Manager", bg=BG, fg=TEXT,
                  font=font("display", size=14)).pack(side="left",
                                                      padx=(11, 7))
@@ -1265,7 +1283,8 @@ class DashboardWindow:
         try:
             resp = api("get", "%s/transactions" % self.server_url,
                        params=None if self.see_all
-                       else {"member": self.current_user}, timeout=8)
+                       else {"member": self.current_user},
+                       headers=_session_header(), timeout=8)
             self.rows = resp.json() if resp.ok else []
             online = resp.ok
         except Exception:
@@ -1498,6 +1517,9 @@ class OwnPasswordWindow:
         self.server_url = server_url.rstrip("/")
         self.name       = name
         self.on_done    = on_done
+        # Set before the window goes, so a `<Destroy>` watcher can tell a
+        # change made from a window closed (#305).
+        self.changed    = False
 
         win = tk.Toplevel(root)
         ui_kit.single(win, "own_password")
@@ -1536,9 +1558,9 @@ class OwnPasswordWindow:
         ui_kit.rewrap(tk.Label(
             win,
             text=("Your password was set for you and has to be replaced "
-                  "before Settings will open."
+                  "before you carry on."
                   if forced else
-                  "Your Own Password opens your own Settings. It is not "
+                  "Your Own Password is what you log on with. It is not "
                   "the admin password and it opens nothing of anybody "
                   "else's."),
             bg=BG, fg=SUBTEXT, font=font("body"), wraplength=380,
@@ -1583,6 +1605,11 @@ class OwnPasswordWindow:
 
     def _submit(self):
         new = self.new_e.get()
+        # Refused here, in the logon window's words (#310): sent on, an empty
+        # field came back from the server as "Wrong password".
+        if not self.cur_e.get() or not new or not self.cnf_e.get():
+            self.err.config(text="✗  All fields are required.", fg=DANGER)
+            return
         if new != self.cnf_e.get():
             self.err.config(text="✗  New password and confirmation do not "
                                  "match.", fg=DANGER)
@@ -1591,7 +1618,8 @@ class OwnPasswordWindow:
             r = api("post", "%s/auth/change_password" % self.server_url,
                     json={"name": self.name,
                           "current_password": self.cur_e.get(),
-                          "new_password": new})
+                          "new_password": new},
+                    headers=_session_header())
         except Exception:
             # The one case that must not turn into a lockout: the engineer is
             # told the check could not be made and everything else keeps
@@ -1609,11 +1637,22 @@ class OwnPasswordWindow:
                 say = "Refused."
             self.err.config(text="✗  " + say, fg=DANGER)
             return
+        # The change ended every session this engineer held, this laptop's
+        # with them; the reply carries its replacement where the old one was
+        # sent and their own password proved, so they are not logged off by
+        # their own act (ADR-0026).
+        try:
+            token = (r.json() or {}).get("token") or ""
+        except Exception:
+            token = ""
+        if token:
+            _session_save(token)
+        self.changed = True
         self.win.destroy()
         messagebox.showinfo("Password Changed",
                             "✓  Your password has been changed.")
         if self.on_done:
-            self.on_done()
+            self.on_done(new)
 
 
 # ─── Main Notifier App ────────────────────────────────────────────────────────
@@ -1645,6 +1684,13 @@ class NotifierApp:
         # The maintenance hold the flush last reported, so a restore that runs
         # for ten minutes is one line in the log rather than one every tick.
         self._held_said   = ""    # the server's words, last time it held
+        # The logon window has been put up for a Desktop Session the server
+        # refused, so it is not put up again every tick (`_logon_again`).
+        self._logon_asked = False
+        self._logon_open  = False  # the logon window is up: no popup offered
+        # A Log on is between forgetting the old Desktop Session and storing
+        # its own: a refusal meanwhile is about neither (#305).
+        self._logon_busy  = False
         self._cmd_queue      = []     # collected by the poller, obeyed on Tk
 
         self.root = tk.Tk()
@@ -1719,9 +1765,9 @@ class NotifierApp:
                 r = api("get", f"{self.server_url}/version", timeout=6)
                 if r.ok:
                     d = r.json(); latest = d.get("latest", "")
-                    if latest and _ver_tuple(latest) > _ver_tuple(APP_VERSION):
+                    if latest and ver_tuple(latest) > ver_tuple(APP_VERSION):
                         dl = d.get("download_path", ""); url = f"{self.server_url}{dl}" if dl else ""
-                        pkg = _has_client_package(d, UPDATE_APP_KEY)
+                        pkg = has_client_package(d, UPDATE_APP_KEY)
                         self.root.after(0, lambda: self._prompt_update(latest, url, pkg, manual=True))
                         return
                     self.root.after(0, lambda: messagebox.showinfo(
@@ -1734,7 +1780,7 @@ class NotifierApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _prompt_update(self, latest, url, has_pkg=False, manual=False):
-        st = _load_update_state()
+        st = load_update_state()
         count = st.get("count", 0) if st.get("version") == latest else 0
 
         # A server whose APP_VERSION is ahead of anything it actually holds
@@ -1793,7 +1839,7 @@ class NotifierApp:
             log_event("update.declined",
                       "%s postponed (%d of %d)"
                       % (latest, count + 1, MAX_LATER))
-            _save_update_state({"version": latest, "count": count + 1})
+            save_update_state({"version": latest, "count": count + 1})
 
     def _apply_source_update(self, latest):
         """Download the published zip, then hand over to the applier and quit.
@@ -1833,7 +1879,7 @@ class NotifierApp:
                     "Update", "The update could not be downloaded."))
                 return
             # The postpone counter goes with the version it was counting.
-            _save_update_state({})
+            save_update_state({})
             # `app.update` until #148, which is the same act under the name the
             # rest of the lifecycle is written in: this is the last thing this
             # process says, the applier takes over from here, and what became
@@ -1888,7 +1934,7 @@ class NotifierApp:
                 webbrowser.open(url)
             except Exception:
                 pass
-            _save_update_state({"version": latest, "count": MAX_LATER})
+            save_update_state({"version": latest, "count": MAX_LATER})
             # Through _quit, like every other way out of this app. It stopped
             # the loop and the tray icon here and ended at root.destroy, which
             # does both of the things this branch is for and neither of the
@@ -1969,7 +2015,15 @@ class NotifierApp:
         # back as pending and is put in front of them a second time.
         self._flush_answers()
         try:
-            r = api("get", f"{self.server_url}/pending/{self.current_user}")
+            sent = _session_header()
+            r = api("get", f"{self.server_url}/pending/{self.current_user}",
+                    headers=sent)
+            # Refused for the session this request carried. A Log on that
+            # stored another while it was in flight is not what the server
+            # refused, and is kept (#305).
+            if (notifier_pending.session_refused(r)
+                    and _session_header() == sent):
+                self._logon_again()
             if r.ok:
                 pending = r.json()
                 if self.tray_icon:
@@ -2000,7 +2054,8 @@ class NotifierApp:
         row = None
         try:
             r = api("get", "%s/transactions" % self.server_url,
-                    params={"member": self.current_user}, timeout=8)
+                    params={"member": self.current_user},
+                    headers=_session_header(), timeout=8)
             if r.ok:
                 row = next((t for t in r.json() if t.get("id") == tid), None)
         except Exception:
@@ -2029,6 +2084,11 @@ class NotifierApp:
         # the moment, is notifier_pending.PopupQueue's; what is left here is
         # the window and the timer.
         if self._current_popup is not None:
+            return
+        # Not while the logon window is up: an answer given now would go out
+        # with no Desktop Session and be held anyway (ADR-0026). The window
+        # offers the queue again as it closes.
+        if self._logon_open:
             return
         nxt = self.popups.next()
         if nxt.kind == notifier_pending.WAIT:
@@ -2159,12 +2219,21 @@ class NotifierApp:
         """
         path, payload = notifier_pending.request(entry)
         url = "%s%s" % (self.server_url, path)
+        head = _session_header()
         try:
-            r = (api("post", url, json=payload) if payload is not None
-                 else api("post", url))
+            r = (api("post", url, json=payload, headers=head)
+                 if payload is not None else api("post", url, headers=head))
         except Exception:
             return notifier_pending.classify(None)
-        return notifier_pending.classify(r)
+        outcome, why = notifier_pending.classify(r)
+        # Refused for the session this answer carried. A Log on that stored
+        # another while it was in flight is not what the server refused: the
+        # answer is held for the next attempt, under the session now held,
+        # and the logon window is not put back over it (#305).
+        if (outcome == notifier_pending.LOGON
+                and _session_header() != head):
+            return notifier_pending.HOLD, why
+        return outcome, why
 
     def _flush_answers(self):
         """Send what this engineer already answered, at the next chance.
@@ -2190,6 +2259,8 @@ class NotifierApp:
                       level="warn", actor=self.current_user)
         remaining = run.remaining()
         self._answers_save(remaining)
+        if run.logon:
+            self._logon_again()
         if run.held and run.held != self._held_said:
             self._held_said = run.held
             log_event("answer.buffered",
@@ -2209,9 +2280,12 @@ class NotifierApp:
         Transaction stops being asked about anywhere, and a poll follows so the
         Dashboard behind the popup catches up.
         """
-        hold = notifier_pending.held(entry, *self._send_answer(entry))
+        outcome, why = self._send_answer(entry)
+        hold = notifier_pending.held(entry, outcome, why)
         if hold is not None:
             self._answers_add(hold)
+        if outcome == notifier_pending.LOGON:
+            self._logon_again()
         log_event(event, notifier_pending.note(entry), level=level,
                   actor=self.current_user)
         self._dismiss(entry["id"])
@@ -2327,6 +2401,20 @@ class NotifierApp:
         def do():
             who = self.current_user
             log_event("user.logged_off", who, actor=who)
+            # The file goes now, the server is told off the Tk thread. Offline,
+            # the session ends at the next ending the server applies, and
+            # nothing on this laptop can send it any more (ADR-0026).
+            head = _session_header()
+            _session_forget()
+            if head:
+                url = "%s/auth/logout" % self.server_url
+
+                def end():
+                    try:
+                        api("post", url, headers=head, timeout=4)
+                    except Exception:
+                        pass
+                threading.Thread(target=end, daemon=True).start()
             if self._current_popup is not None:
                 self._current_popup.win.destroy()
                 self._current_popup = None
@@ -2341,7 +2429,61 @@ class NotifierApp:
             self._show_setup_wizard()
         self.root.after(0, do)
 
-    def _apply_cfg(self, new_cfg):
+    def _logon_again(self):
+        """The server will not take this laptop's Desktop Session (ADR-0026).
+
+        It opens nothing any more - a Log off elsewhere, a changed Own
+        Password, the Admin revoking it - so it is dropped rather than sent
+        again, and the logon window goes up once per lost session: a window
+        back on every tick after the engineer closed it would be nagging, and
+        what they answered is held either way and replayed after the logon.
+        Called from the poll worker as well as the Tk thread, so the window is
+        marshalled.
+        """
+        # A Log on in flight: what was refused is the session it has just
+        # replaced, and the logon window is already the question (#305).
+        # getattr, because the checks borrow this onto stand-in apps.
+        if getattr(self, "_logon_busy", False):
+            return
+        _session_forget()
+        if self._logon_asked:
+            return
+        self._logon_asked = True
+        self.root.after(0, self._show_setup_wizard)
+
+    def _open_session(self, server, member, password):
+        """Ask for a Desktop Session and keep it: "" or the server's refusal.
+
+        A server that could not be reached is no refusal, the password having
+        been proved a moment ago: the session is asked for again when the
+        next answer is refused. A 404 is an Asset Server from before
+        ADR-0026, which this Notifier cannot answer through since #298, and
+        is refused in the server's status. What was held while the session
+        was lost goes at the next poll, which flushes before it asks what is
+        pending.
+        """
+        self._logon_asked = False
+        try:
+            r = api("post", "%s/auth/session" % server,
+                    json={"name": member, "password": password,
+                          "client_id": common.client_id(self.cfg,
+                                                        save_config)})
+        except Exception:
+            return ""
+        try:
+            body = r.json() or {}
+        except Exception:
+            body = {}
+        if r.ok and body.get("token"):
+            _session_save(body["token"])
+            return ""
+        if r.ok:
+            return ""
+        return body.get("error") or "Refused (%d)." % r.status_code
+
+    def _apply_cfg(self, new_cfg, poll=True):
+        # `poll=False` is the Log on's: a poll before its Desktop Session is
+        # stored goes out with none, and its 401 puts the logon back (#305).
         self.cfg          = new_cfg
         self.server_url   = new_cfg["server_url"]
         self.current_user = new_cfg["current_user"]
@@ -2351,7 +2493,8 @@ class NotifierApp:
         self.popups.forget()
         if self.tray_icon:
             self.tray_icon.title = f"Asset Notifier  —  {self.current_user}"
-        threading.Thread(target=self._poll_once, daemon=True).start()
+        if poll:
+            threading.Thread(target=self._poll_once, daemon=True).start()
 
     def _drain_commands(self):
         """Obey whatever the poller collected. Tk thread, once a second.
@@ -2483,6 +2626,10 @@ class NotifierApp:
         is_first = self.cfg.get("setup_complete") != True
         if is_first:
             self.root.after(400, self._show_setup_wizard)
+        elif not _session_token():
+            # Logged on from before ADR-0026 and holding no session: every
+            # answer needs one since #298, so the logon window goes up once.
+            self.root.after(400, self._logon_again)
 
     def _show_setup_wizard(self):
         """The logon window: first run, after Log off, after a reset.
@@ -2503,6 +2650,15 @@ class NotifierApp:
         win.resizable(True, False)
         win.minsize(380, 400)
         win.protocol("WM_DELETE_WINDOW", win.destroy)
+        # The popup queue waits while this is up (`_show_next_popup`), so it
+        # is offered again however the window goes - logged on, or closed.
+        self._logon_open = True
+
+        def closed(e):
+            if e.widget is win:
+                self._logon_open = False
+                self.root.after(0, self._show_next_popup)
+        win.bind("<Destroy>", closed, add="+")
 
         # Before the form and from the bottom: written at 420x400 against a
         # 326x426 form, Complete Setup was drawn 27px of the 53 it asks for,
@@ -2544,7 +2700,10 @@ class NotifierApp:
         _initial = fetch_members(url_e.get().strip())
         member_cb = ttk.Combobox(member_row, values=_initial,
                                  state="readonly", font=font("value"))
-        member_cb.set(_initial[0])
+        # The engineer already here, where there is one: the window also
+        # opens for a Desktop Session the server refused (`_logon_again`).
+        member_cb.set(self.current_user if self.current_user in _initial
+                      else _initial[0])
         member_cb.pack(side="left", fill="x", expand=True, ipady=4)
         def _reload_members():
             vals = fetch_members(url_e.get().strip())
@@ -2582,25 +2741,68 @@ class NotifierApp:
             if not d.get("valid"):
                 err_lbl.config(text="❌  Wrong password.", fg=DANGER)
                 return
-            # Over the config that is here rather than a fresh dict: a log
-            # off keeps this installation's client_id, theme and timings.
-            new_cfg = dict(self.cfg)
-            new_cfg.update(server_url=server, current_user=member,
-                           setup_complete=True)
-            save_config(new_cfg)
-            self._apply_cfg(new_cfg)
-            win.destroy()
+            # In flight until its Desktop Session is stored: a poll refused
+            # meanwhile neither forgets that session nor asks again (#305).
+            self._logon_busy = True
+            try:
+                # A new logon is a new Desktop Session: whatever this laptop
+                # held was the logon before it.
+                _session_forget()
+                # Over the config that is here rather than a fresh dict: a log
+                # off keeps this installation's client_id, theme and timings.
+                new_cfg = dict(self.cfg)
+                new_cfg.update(server_url=server, current_user=member,
+                               setup_complete=True)
+                save_config(new_cfg)
+                # No poll yet: it would go out with no session and its 401
+                # would put this window back, over the session asked for
+                # below (#305).
+                self._apply_cfg(new_cfg, poll=False)
+                win.destroy()
+            except Exception:
+                # Not left in flight for good: that would silence every
+                # refusal after it (#305).
+                self._logon_busy = False
+                raise
+
+            def landed():
+                self._logon_busy = False
+                threading.Thread(target=self._poll_once, daemon=True).start()
+
+            def opened(password):
+                try:
+                    return self._open_session(server, member, password)
+                finally:
+                    landed()
             # A temporary Own Password is replaced before anything else, on
             # the engineer's own path only - an admin who typed the admin
             # password is not the person who has to replace it.
+            # The session is asked for once the Temporary one is replaced,
+            # with the new password: the server issues none for a Temporary
+            # Own Password (ADR-0026).
             if d.get("must_change_password") and not d.get("admin"):
-                OwnPasswordWindow(self.root, server, member, current=pw,
-                                  forced=True)
+                form = OwnPasswordWindow(
+                    self.root, server, member, current=pw, forced=True,
+                    on_done=opened)
+                # Closed without a change: no session is coming, so the poll
+                # runs and its refusal puts the logon back, as it always did.
+                pw_win = getattr(form, "win", None)
+                if pw_win is None:
+                    landed()
+                    return
+
+                def gone(e):
+                    if e.widget is pw_win and not form.changed:
+                        landed()
+                pw_win.bind("<Destroy>", gone, add="+")
                 return
+            said = opened(pw)
             messagebox.showinfo(
                 "Logged on",
                 f"✓  Logged on as  {member}\n\n"
-                "The notifier is now running in the system tray.")
+                "The notifier is now running in the system tray."
+                + ("\n\n⚠  The server did not open a session: %s" % said
+                   if said else ""))
 
         tk.Button(foot, text="✔  Log on",
                   bg=ACCENT, fg="white",

@@ -10,12 +10,14 @@ it did the line before this file existed.
 It cannot ``import storekeeper_app`` for the reason storekeeper_export.py gives
 (source mode runs that file as ``__main__``), so it takes the same ``bind()``:
 the palette seeded off the app's ``THEME`` and re-seeded after every swap, and
-``S`` the running module, read for the two names that belong to it rather than
-to an import - ``_sk_name``, which a heartbeat rebinds, and ``sk_actor``.
+``S`` the running module, read for the three names that belong to it rather than
+to an import - ``_sk_name``, which a heartbeat rebinds, ``sk_actor`` and
+``session_header``.
 
-``BulkWindow`` takes the app itself. The block reached seven of its attributes
+``BulkWindow`` takes the app itself. The block reached eight of its attributes
 - ``root``, ``_members``, ``v_member``, ``v_direction``, ``server_url``,
-``_buffer_add`` and ``_refresh_transactions`` - and reads them as
+``_buffer_add``, ``_session_refused`` and ``_refresh_transactions`` - and
+reads them as
 ``self.app.<name>`` rather than having them handed in, because four of them
 move under the window: ``server_url`` on a settings save, ``_members`` on a
 refresh, and the form's two variables whenever the Storekeeper touches them. A
@@ -27,7 +29,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import requests, threading
 import ui_kit
-from common import api, log_event, lookup_asset
+from common import api, held_for_session, log_event, lookup_asset
 # The faces never move with a theme - storekeeper_export.py's reason.
 from ui_kit import font
 
@@ -56,10 +58,13 @@ def _bind_palette():
 
 
 def _bulk_tags(tree):
-    """The Bulk submit list's two colours, and their hook - same reason as
+    """The Bulk submit list's three colours, and their hook - same reason as
     _tag_status: a tag is not a widget option."""
     tree.tag_configure("known", foreground=TEXT)
     tree.tag_configure("unknown", foreground=WARNING)
+    # A row the sheet could not be asked about (#312) is neither: it is sent,
+    # so it is not the warning colour, and nobody has vouched for it yet.
+    tree.tag_configure("unchecked", foreground=SUBTEXT)
     # Re-seeded first: the retint walk runs this hook before THEME's
     # watchers, so without it TEXT would still be the colour being left.
     tree._retint_hook = lambda _rev, _new: (_bind_palette(),
@@ -233,7 +238,13 @@ class BulkWindow:
         """Add the row either way. An asset the sheet does not know is kept and
         flagged rather than dropped at the door: the storekeeper can see what
         the scanner actually picked up, and _bulk_submit_all sends the known
-        ones and reports the rest."""
+        ones and reports the rest.
+
+        A row scanned while the server could not be asked is a third state,
+        ``unchecked`` (#312), not a row the sheet refused: it used to share
+        ``known: False`` with those, so it was counted as not in the sheet and
+        never sent nor buffered. It is sent with the known rows and the server
+        decides rule 6, as it does for every creation."""
         if data.get("found"):
             item = {"asset_number":  data.get("asset_number", "") or scanned,
                     "serial_number": data.get("serial_number", ""),
@@ -245,6 +256,8 @@ class BulkWindow:
             item = {"asset_number": scanned, "serial_number": "",
                     "asset_type": "", "asset_model": "",
                     "scanned": scanned, "known": False}
+            if data.get("offline"):
+                item["unchecked"] = True
 
         key = (item["asset_number"].lower(), item["serial_number"].lower())
         if any((q["asset_number"].lower(), q["serial_number"].lower()) == key
@@ -287,27 +300,43 @@ class BulkWindow:
     def _bulk_paint(self):
         self._bulk_tree.delete(*self._bulk_tree.get_children())
         for it in self._bulk_queue:
+            state = ("known" if it["known"] else
+                     "unchecked" if it.get("unchecked") else "unknown")
             self._bulk_tree.insert(
-                "", "end", tags=("known" if it["known"] else "unknown",),
+                "", "end", tags=(state,),
                 values=(it["asset_number"], it["serial_number"] or "\u2014",
                         it["asset_model"] or "\u2014",
                         it["asset_type"] or "\u2014",
-                        "\u2713 in sheet" if it["known"] else "! not in sheet"))
+                        {"known": "\u2713 in sheet",
+                         "unchecked": "? not checked",
+                         "unknown": "! not in sheet"}[state]))
         n = len(self._bulk_queue)
-        unknown = sum(1 for it in self._bulk_queue if not it["known"])
+        unchecked = sum(1 for it in self._bulk_queue
+                        if not it["known"] and it.get("unchecked"))
+        unknown = sum(1 for it in self._bulk_queue
+                      if not it["known"] and not it.get("unchecked"))
         self._bulk_count_lbl.config(
             fg=SUBTEXT,
             text="nothing scanned yet" if not n else
                  f"{n} scanned" + (f", {unknown} not in the lookup sheet and "
-                                   f"will be reported" if unknown else ""))
+                                   f"will be reported" if unknown else "")
+                 + (f", {unchecked} not checked \u2014 the server is "
+                    f"unreachable" if unchecked else ""))
         # The count on the button is what will actually be sent, not the length
-        # of the list - the unknown rows are not going anywhere.
+        # of the list - the unknown rows are not going anywhere. The unchecked
+        # ones are (#312): only the server can say they are not in the sheet.
         self._btn_submit_all.set_text("Submit" if n == unknown
                                       else f"Submit {n - unknown}")
 
     def _bulk_submit_all(self):
         """Send the rows the lookup sheet knows and report the rest. Anything
         not sent stays in the list, so the storekeeper can act on it.
+
+        An unchecked row - scanned while the server could not be asked - is
+        sent with the known ones (#312). The server decides rule 6 for it;
+        a ``not_in_lookup`` refusal turns it into a not-in-sheet row and is
+        reported like one, and a server still unreachable buffers it like a
+        known row.
 
         Each answer is written to the System Log as the **Transaction's** own
         entry, in `_submit`'s wording and at its levels, because that is what
@@ -352,9 +381,10 @@ class BulkWindow:
             return
 
         sent, keep, dupes, failed, offline = [], [], [], [], []
+        admin = []
         for item in self._bulk_queue:
             label = item["asset_number"] or item["serial_number"]
-            if not item["known"]:
+            if not item["known"] and not item.get("unchecked"):
                 keep.append(item)
                 continue
             payload = {
@@ -368,7 +398,16 @@ class BulkWindow:
                 "storekeeper":   S._sk_name,
             }
             try:
-                r = api("post", f"{self.app.server_url}/transactions", json=payload)
+                r = api("post", f"{self.app.server_url}/transactions",
+                        json=payload, headers=S.session_header())
+                if held_for_session(r):
+                    # Held like an unreachable server's row, for _submit's
+                    # reason (ADR-0027): the movement happened and the record
+                    # is owed. The dialog that asks for an Admin opens once,
+                    # after the summary below.
+                    self.app._buffer_add(payload, "Admin required")
+                    admin.append(label)
+                    continue
                 if r.status_code == 201:
                     log_event("transaction.submitted",
                               "%s  %s  %s" % (label, member, direc),
@@ -400,6 +439,7 @@ class BulkWindow:
                         # (project rule 6). Flip the flag so the row reads
                         # honestly on the way back.
                         item["known"] = False
+                        item.pop("unchecked", None)
                         item["asset_type"] = item["asset_model"] = ""
                     else:
                         failed.append(f"{label} ({r.status_code})")
@@ -419,7 +459,8 @@ class BulkWindow:
         self._bulk_queue = keep
         self._bulk_paint()
 
-        unknown = [i["scanned"] for i in keep if not i["known"]]
+        unknown = [i["scanned"] for i in keep
+                   if not i["known"] and not i.get("unchecked")]
         icon  = "\U0001f534" if direc == "Out Store" else "\U0001f7e2"
         lines = [f"{icon}  {len(sent)} submitted to {member.split()[0]} "
                  f"({direc})." if sent
@@ -436,9 +477,13 @@ class BulkWindow:
         block("Already had a pending transaction", dupes)
         block("Server unreachable \u2014 saved offline, will be sent when it "
               "is back", offline)
+        block("Admin required \u2014 saved, will be sent once an Admin has "
+              "opened a session", admin)
         block("Failed", failed)
 
-        leftover = unknown or dupes or offline or failed
+        leftover = unknown or dupes or offline or admin or failed
         show = messagebox.showwarning if leftover else messagebox.showinfo
         show("Bulk submit", "\n".join(lines), parent=self._bulk_win)
+        if admin:
+            self.app._session_refused(again=True)
         self.app._refresh_transactions()

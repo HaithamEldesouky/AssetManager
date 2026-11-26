@@ -759,7 +759,7 @@ def check_nothing_on_this_window_is_cut_off_at_a_narrow_size():
     def set_counts(root, digits):
         """Put a real number in each of the band's four count cells (#258).
 
-        `refresh_stats` probes `127.0.0.1:PORT/stats` and nothing answers
+        `refresh_stats` probes `127.0.0.1:PORT/health` and nothing answers
         in here, so every cell holds the offline em-dash - one narrow
         glyph where a running server has four numbers that grow with the
         deployment. This group is named for a written-down width meeting
@@ -2795,6 +2795,136 @@ def check_a_window_asks_before_closing_over_something_typed():
             pass
 
 
+def check_add_an_engineer_saves_and_closes_from_the_unsaved_prompt():
+    """Add an Engineer > type a name > Cancel > Yes adds them and closes (#306).
+
+    The save behind that Yes is the dialog's own Add, and a successful Add
+    closes the dialog itself - re-entering the close that asked. The save then
+    read the name entry back off the destroyed dialog and Tk raised `invalid
+    command name`, after the Engineer had already been written. Driven on the
+    real window through the real Cancel button, with `askyesnocancel` replaced
+    and Tk's callback-error hook recording rather than printing.
+
+    Skipped rather than failed when Tk cannot open a display.
+    """
+    head("Add an Engineer saves and closes from the unsaved prompt (#306)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import tkinter.messagebox as mb
+
+    def button(win, key):
+        hits = [x for x in widgets(win) if x.winfo_class() == "Button"
+                and key in str(x.cget("text"))]
+        return hits[0] if hits else None
+
+    fresh_db()
+    root = gui_root(tk)
+    errors = []
+    root.report_callback_exception = (
+        lambda *exc: errors.append("%s: %s" % (exc[0].__name__, exc[1])))
+    real_ask = mb.askyesnocancel
+    name = "Prompt Saved Engineer"
+    try:
+        del M._CONSOLE_UNSAVED[:]
+        eq("the Engineer is not on the list beforehand",
+           M._member_row(name) is None, True)
+        M.manage_users(root)
+        root.update_idletasks()
+        root.update()
+        mu = _win_named(root, tk, "Manage Users")
+        add = mu and button(mu, "Add an Engineer")
+        if add is None:
+            bad("Manage Users opened no Add an Engineer button")
+            return
+        add.invoke()
+        root.update_idletasks()
+        root.update()
+        dlg = [w for w in mu.winfo_children()
+               if isinstance(w, tk.Toplevel) and w.winfo_exists()
+               and w.title() == "Add an Engineer"]
+        if not dlg:
+            bad("Add an Engineer did not open")
+            return
+        dlg = dlg[-1]
+        entries = _entries_on(tk, dlg)
+        cancel = button(dlg, "Cancel")
+        if len(entries) != 1 or cancel is None:
+            bad("Add an Engineer has %d entries and %s Cancel"
+                % (len(entries), "a" if cancel else "no"))
+            return
+        entries[0].insert(0, name)
+        asked, mb.askyesnocancel = _ask_recorder([True])
+        cancel.invoke()
+        root.update_idletasks()
+        root.update()
+        eq("Cancel over a typed name asks", len(asked), 1)
+        eq("  and Yes raises no Tk callback error", errors, [])
+        eq("  adds the Engineer", M._member_row(name) is not None, True)
+        eq("  and closes the dialog", bool(dlg.winfo_exists()), False)
+        eq("  leaving Manage Users open", bool(mu.winfo_exists()), True)
+    finally:
+        mb.askyesnocancel = real_ask
+        del M._CONSOLE_UNSAVED[:]
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
+def check_rename_with_the_name_unchanged_says_so():
+    """Manage Users > Rename over an unchanged name says why nothing moved (#313).
+
+    `do_rename` returned on an unchanged name and left the message line as it
+    was, so the click read as one that went nowhere. Driven on the real window
+    through the first card's Rename. The negative half: the line says nothing
+    of the kind before the click, and the Engineer is still under the name
+    the card holds - this is a message, not a rename.
+
+    Skipped rather than failed when Tk cannot open a display.
+    """
+    head("Rename with the name unchanged says so (#313)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    def said(win):
+        return [str(x.cget("text")) for x in widgets(win)
+                if x.winfo_class() == "Label"
+                and "Type the new name first" in str(x.cget("text"))]
+
+    fresh_db()
+    root = gui_root(tk)
+    try:
+        del M._CONSOLE_UNSAVED[:]
+        M.manage_users(root)
+        root.update_idletasks()
+        root.update()
+        mu = _win_named(root, tk, "Manage Users")
+        renames = mu and [x for x in widgets(mu)
+                          if x.winfo_class() == "Button"
+                          and str(x.cget("text")) == "Rename"]
+        if not renames:
+            bad("Manage Users opened no Rename button")
+            return
+        before = [r["name"] for r in M._member_rows()]
+        eq("the line says nothing about a new name before the click",
+           said(mu), [])
+        renames[0].invoke()
+        root.update_idletasks()
+        root.update()
+        eq("Rename over an unchanged name says to type the new name first",
+           len(said(mu)), 1)
+        eq("  and renames nobody", [r["name"] for r in M._member_rows()],
+           before)
+    finally:
+        del M._CONSOLE_UNSAVED[:]
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
 def check_the_assets_pane_states_its_count_where_it_can_be_read():
     """The Asset Proposals count is on the Assets section, and it moves (090).
 
@@ -2997,7 +3127,7 @@ def check_no_dialog_is_smaller_than_its_own_form():
     conn.execute("INSERT INTO clients (client_id, hostname, os_user, app, "
                  "version, member, address, first_seen, last_seen) "
                  "VALUES (?,?,?,?,?,?,?,?,?)",
-                 ("cid-1", "LAP-02", "bdawson", "Notifier", M.APP_VERSION,
+                 ("cid-1", "LAP-02", "brian", "Notifier", M.APP_VERSION,
                   "Brian Dawson", "192.0.2.5",
                   datetime.now().isoformat(), datetime.now().isoformat()))
     conn.commit()
@@ -3670,6 +3800,294 @@ def check_the_theme_reaches_a_combobox_popdown():
     M.THEME.set(was)          # the module globals are shared with every check
 
 
+def check_the_desktop_session_controls_fit():
+    """The Desktop Session's console half (#296, #298, ADR-0026).
+
+    Server Settings carries no Require a Desktop Session toggle since #298
+    made the session required; Connected Clients' Desktop Session column and
+    Manage Users' line per session with its own Revoke stay - each read off
+    the real console, at the smallest size it can be: Manage Users is fixed
+    on both axes, and the Clients pane is measured with the console held at
+    its own `minsize`.
+
+    Skipped rather than failed when Tk cannot open a display.
+    """
+    head("the Desktop Session controls (#296, #298)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import tkinter.font as tkfont
+    import tkinter.messagebox as mbox
+    from tkinter import ttk
+
+    db = fresh_db()
+    cfg_was = (read_server_cfg() if os.path.exists(M.SERVER_CFG_PATH)
+               else None)
+    write_server_cfg({})
+    # Notifiers with no session and one holding a Desktop Session: the
+    # column says no and yes.
+    _add_client(db, "cid-old", "Brian Dawson")
+    now = datetime.now().isoformat()
+    conn = sqlite3.connect(db)
+    for cid, host in (("cid-new", "LAP-NEW"), ("cid-held", "LAP-HELD")):
+        conn.execute("INSERT INTO clients(client_id, hostname, app, member,"
+                     " first_seen, last_seen) VALUES (?,?,?,?,?,?)",
+                     (cid, host, "Notifier", "Brian Dawson", now, now))
+    brian = conn.execute("SELECT id FROM team_members WHERE name=?",
+                       ("Brian Dawson",)).fetchone()[0]
+    for tok, origin, cid, model in (("d1", "desktop", "cid-held", ""),
+                                    ("m1", "mobile", "", "Pixel 8")):
+        conn.execute("INSERT INTO mobile_sessions(token_hash, member_id,"
+                     " created_at, last_used_at, origin, client_id,"
+                     " phone_model) VALUES (?,?,?,?,?,?,?)",
+                     (tok, brian, now, now, origin, cid, model))
+    conn.commit()
+    conn.close()
+    root = gui_root(tk)
+    asked = []
+    answer = [False]
+    was = mbox.askyesno
+
+    def fake(title, message, **kw):
+        asked.append(message)
+        return answer[0]
+
+    def settle():
+        root.update_idletasks()
+        root.update()
+
+    def newest(title):
+        wins = [w for w in widgets(root)
+                if isinstance(w, tk.Toplevel) and w.title() == title]
+        return wins[-1] if wins else None
+
+    def fits(label, w):
+        if not w.winfo_ismapped():
+            bad("%s is not mapped" % label)
+        elif w.winfo_width() < w.winfo_reqwidth():
+            bad("%s is %dpx narrower than it asks for"
+                % (label, w.winfo_reqwidth() - w.winfo_width()))
+        else:
+            ok("%s: %dpx holds its %dpx" % (label, w.winfo_width(),
+                                              w.winfo_reqwidth()))
+
+    mbox.askyesno = fake
+    try:
+        GM.server_settings(root)
+        settle()
+        dlg = newest("Server Settings")
+        boxes = [x for x in widgets(dlg) if x.winfo_class() == "Checkbutton"
+                 and "Require a Desktop Session" in str(x.cget("text"))]
+        eq("Server Settings carries no Require a Desktop Session toggle",
+           len(boxes), 0)
+        if dlg is not None:
+            dlg.destroy()
+
+        w0, h0 = root.minsize()
+        root.geometry("%dx%d" % (w0, h0))
+        settle()
+        if show_section(tk, root, "Clients"):
+            settle()
+            trees = [x for x in widgets(root) if isinstance(x, ttk.Treeview)
+                     and "desktop" in x.cget("columns")]
+            eq("Connected Clients carries a Desktop Session column",
+               len(trees), 1)
+            if trees:
+                tv = trees[0]
+                text = tv.heading("desktop", "text")
+                style = ttk.Style()
+                f = tkfont.Font(font=style.lookup(
+                    (str(tv.cget("style")) or "Treeview") + ".Heading",
+                    "font") or "TkHeadingFont")
+                need = f.measure(text) + 12
+                got = tv.column("desktop", "width")
+                eq("  headed Desktop Session", text, "Desktop Session")
+                if got < need:
+                    bad("  at the console's %dx%d minimum the column is %dpx "
+                        "for a %dpx heading" % (w0, h0, got, need))
+                else:
+                    ok("  at the console's %dx%d minimum the column is %dpx "
+                       "for a %dpx heading" % (w0, h0, got, need))
+                cells = {k: tv.set(k, "desktop") for k in tv.get_children()}
+                eq("  yes where a session is held, no where not",
+                   (cells.get("cid-held"), cells.get("cid-new")),
+                   ("yes", "no"))
+        else:
+            bad("the Clients section is not on the bar")
+
+        M.manage_users(root)
+        settle()
+        mu = newest("Manage Users")
+        revokes = [x for x in widgets(mu) if x.winfo_class() == "Button"
+                   and str(x.cget("text")) == "Revoke"]
+        eq("Manage Users draws a Revoke for each of Brian's two sessions",
+           len(revokes), 2)
+        for b in revokes:
+            line = b.master
+            words = [str(x.cget("text")) for x in widgets(line)
+                     if x.winfo_class() == "Label"]
+            fits("  %s" % (words[0].split("  ·  ")[0] if words else "a line"),
+                 line)
+            fits("  its Revoke", b)
+        if mu is not None:
+            mu.destroy()
+    finally:
+        mbox.askyesno = was
+        if cfg_was is None:
+            os.remove(M.SERVER_CFG_PATH)
+        else:
+            write_server_cfg(cfg_was)
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
+def check_the_storekeeper_session_controls_fit():
+    """The Storekeeper Session's console half (#302, #303, ADR-0027).
+
+    Server Settings carries no Require a Storekeeper Session toggle since
+    #303 made the session required; Connected Clients' Storekeeper Session
+    column and its Revoke stay - each read off the real console, the Clients
+    pane measured with the console held at its own `minsize`, as the Desktop
+    Session controls above are.
+
+    Skipped rather than failed when Tk cannot open a display.
+    """
+    head("the Storekeeper Session controls (#302, #303)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import tkinter.font as tkfont
+    import tkinter.messagebox as mbox
+    from tkinter import ttk
+
+    db = fresh_db()
+    cfg_was = (read_server_cfg() if os.path.exists(M.SERVER_CFG_PATH)
+               else None)
+    write_server_cfg({})
+    # One Storekeeper with no session and one holding the Storekeeper
+    # Session: the column says no and yes.
+    _add_client(db, "sid-old", "Storekeeper User")
+    now = datetime.now().isoformat()
+    conn = sqlite3.connect(db)
+    for cid, host in (("sid-new", "STORE-NEW"), ("sid-held", "STORE-HELD")):
+        conn.execute("INSERT INTO clients(client_id, hostname, app, member,"
+                     " first_seen, last_seen) VALUES (?,?,?,?,?,?)",
+                     (cid, host, "Storekeeper", "", now, now))
+    conn.execute("INSERT INTO mobile_sessions(token_hash, member_id,"
+                 " created_at, last_used_at, origin, client_id, phone_model)"
+                 " VALUES (?,?,?,?,?,?,?)",
+                 ("s1", 0, now, now, "storekeeper", "sid-held", ""))
+    conn.commit()
+    conn.close()
+    root = gui_root(tk)
+    asked = []
+    answer = [False]
+    was = mbox.askyesno
+    info_was = mbox.showinfo
+
+    def fake(title, message, **kw):
+        asked.append(message)
+        return answer[0]
+
+    def settle():
+        root.update_idletasks()
+        root.update()
+
+    def newest(title):
+        wins = [w for w in widgets(root)
+                if isinstance(w, tk.Toplevel) and w.title() == title]
+        return wins[-1] if wins else None
+
+    mbox.askyesno = fake
+    mbox.showinfo = lambda *a, **k: None
+    try:
+        GM.server_settings(root)
+        settle()
+        dlg = newest("Server Settings")
+        boxes = [x for x in widgets(dlg) if x.winfo_class() == "Checkbutton"
+                 and "Require a Storekeeper Session" in str(x.cget("text"))]
+        eq("Server Settings carries no Require a Storekeeper Session toggle",
+           len(boxes), 0)
+        if dlg is not None:
+            dlg.destroy()
+
+        w0, h0 = root.minsize()
+        root.geometry("%dx%d" % (w0, h0))
+        settle()
+        if show_section(tk, root, "Clients"):
+            settle()
+            trees = [x for x in widgets(root) if isinstance(x, ttk.Treeview)
+                     and "storekeeper" in x.cget("columns")]
+            eq("Connected Clients carries a Storekeeper Session column",
+               len(trees), 1)
+            if trees:
+                tv = trees[0]
+                text = tv.heading("storekeeper", "text")
+                style = ttk.Style()
+                f = tkfont.Font(font=style.lookup(
+                    (str(tv.cget("style")) or "Treeview") + ".Heading",
+                    "font") or "TkHeadingFont")
+                need = f.measure(text) + 12
+                got = tv.column("storekeeper", "width")
+                eq("  headed Storekeeper Session", text,
+                   "Storekeeper Session")
+                if got < need:
+                    bad("  at the console's %dx%d minimum the column is %dpx "
+                        "for a %dpx heading" % (w0, h0, got, need))
+                else:
+                    ok("  at the console's %dx%d minimum the column is %dpx "
+                       "for a %dpx heading" % (w0, h0, got, need))
+                cells = {k: tv.set(k, "storekeeper")
+                         for k in tv.get_children()}
+                eq("  yes where the session is held, no where not",
+                   (cells.get("sid-held"), cells.get("sid-new")),
+                   ("yes", "no"))
+            def held():
+                c = sqlite3.connect(db)
+                n = c.execute("SELECT COUNT(*) FROM mobile_sessions"
+                              " WHERE origin='storekeeper'").fetchone()[0]
+                c.close()
+                return n
+
+            pills = [p for x in widgets(root)
+                     if getattr(x, "_ui_row", None) is not None
+                     for p in x._ui_row.pills]
+            rev = [p for p in pills if "Revoke Storekeeper" in str(p.full)]
+            eq("  and one Revoke Storekeeper pill on the footer",
+               len(rev), 1)
+            if rev:
+                answer[0] = False
+                rev[0].command()
+                settle()
+                eq("  No leaves the session held", held(), 1)
+                answer[0] = True
+                rev[0].command()
+                settle()
+                eq("  Yes ends it", held(), 0)
+                eq("  as one storekeeper_session.revoked by the console",
+                   [e["actor"] for e in log_rows(db)
+                    if e["event"] == "storekeeper_session.revoked"],
+                   ["Admin (Server GUI)"])
+                if trees:
+                    eq("  and the column repaints to no",
+                       trees[0].set("sid-held", "storekeeper"), "no")
+        else:
+            bad("the Clients section is not on the bar")
+    finally:
+        mbox.askyesno = was
+        mbox.showinfo = info_was
+        if cfg_was is None:
+            os.remove(M.SERVER_CFG_PATH)
+        else:
+            write_server_cfg(cfg_was)
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
 def check_admin_cfg_merges_over_defaults():
     """A file written before a key existed must still load.
 
@@ -3731,3 +4149,78 @@ def check_admin_cfg_refuses_a_malformed_file():
     write_admin_cfg(json.dumps({"password_hash": stored_form("admin"),
                                 "first_run": False}))
     M.ADMIN_CFG = M.load_admin_cfg()
+
+
+def check_modify_selected_says_when_nothing_changed():
+    """#308: Modify Selected stays open when the sheet reverts the edit.
+
+    The dialog shows the time to the minute and the row holds seconds and
+    microseconds, so an untouched time sent back as typed always counted as
+    moved: an identifier edit the sheet resolved back to the row answered
+    `changed: ["timestamp"]`, reported a correction, and cut the row's time
+    to the minute. Driven through the real dialog, since the minute shown
+    and the value sent are both decided inside it.
+    """
+    head("Modify Selected says when nothing changed (#308)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    from tkinter import ttk
+    from server_checks.stage import _stub_lookup, txn
+
+    db = fresh_db()
+    _admin()
+    _stub_lookup([("4100", "SN-410", "Screen", "Dell U2419H")])
+    stamp = (datetime.now() - timedelta(hours=1)).isoformat()
+    tid = add_txn(db, asset_number="4100", serial_number="SN-410",
+                  asset_type="Screen", asset_model="Dell U2419H",
+                  timestamp=stamp)
+
+    root = gui_root(tk)
+    try:
+        if not show_section(tk, root, "Transactions"):
+            bad("the Transactions section is not on the bar")
+            return
+        mgr = next((w for w in widgets(root)
+                    if getattr(w, "_select_transaction", None) is not None),
+                   None)
+        tree = next((x for x in widgets(mgr or root)
+                     if isinstance(x, ttk.Treeview)
+                     and "member" in (x.cget("columns") or ())), None)
+        if mgr is None or tree is None or not tree.get_children(""):
+            bad("no history pane with a row on the Transactions section")
+            return
+        tree.selection_set(tree.get_children("")[0])
+        root.update()
+        pills = [p for x in widgets(mgr)
+                 for p in (x._ui_row.pills
+                           if getattr(x, "_ui_row", None) is not None else [])]
+        hit = [p for p in pills if "Modify" in str(p.full)]
+        if not hit:
+            bad("no Modify control on the history pane")
+            return
+        hit[0].command()
+        root.update()
+        dlg = next((w for w in widgets(root) if isinstance(w, tk.Toplevel)
+                    and w.title() == "Modify Transaction"), None)
+        if dlg is None:
+            bad("Modify opened no dialog")
+            return
+        entries = [e for e in widgets(dlg) if e.winfo_class() == "Entry"]
+        entries[1].delete(0, "end")
+        entries[1].insert(0, "sn-410")
+        save = [b for b in widgets(dlg) if b.winfo_class() == "Button"
+                and "Save Correction" in str(b.cget("text"))]
+        save[0].invoke()
+        root.update()
+        eq("an identifier edit the sheet reverts leaves the dialog open",
+           bool(dlg.winfo_exists()), True)
+        said = " ".join(str(w.cget("text")) for w in widgets(dlg)
+                        if w.winfo_class() == "Label")
+        eq("  and says nothing changed", "Nothing changed" in said, True)
+        eq("  and the row keeps its time to the microsecond",
+           txn(db, tid)["timestamp"], stamp)
+        eq("  and its serial in the sheet's spelling",
+           txn(db, tid)["serial_number"], "SN-410")
+    finally:
+        root.destroy()

@@ -753,10 +753,20 @@ if ($PSCmdlet.ShouldProcess($SiteName, "Set X-Forwarded-For from REMOTE_ADDR")) 
         -Name "url" -Value ".*"
     Set-WebConfigurationProperty -PSPath $sitePath -Filter "$rule/action" `
         -Name "type" -Value "None"
+    # A condition on {REMOTE_ADDR} that every request satisfies. It filters
+    # nothing; it is there for URL Rewrite's rule cache, which keys a rule's
+    # result on the URL and on the variables its conditions read - and a
+    # variable read only by the action is not among them. Without it the
+    # header was worked out once per URL and handed to every later caller of
+    # that URL: on asset-server the Storekeeper and a second Notifier were
+    # both recorded at the address of whichever machine had called first.
+    Add-WebConfigurationProperty -PSPath $sitePath `
+        -Filter "$rule/conditions" -Name "." `
+        -Value @{ input = "{REMOTE_ADDR}"; pattern = ".*" }
     Add-WebConfigurationProperty -PSPath $sitePath `
         -Filter "$rule/serverVariables" -Name "." `
         -Value @{ name = "HTTP_X_FORWARDED_FOR"; value = "{REMOTE_ADDR}"; replace = $true }
-    Info "rule $ruleName sets X-Forwarded-For from REMOTE_ADDR"
+    Info "rule $ruleName sets X-Forwarded-For from REMOTE_ADDR, per caller"
 }
 
 # -- Filesystem permissions ------------------------------------------------------------

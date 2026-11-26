@@ -57,7 +57,10 @@ none.
 `_IMPORT_FIELDS` and `_IMPORT_LABELS`. Both calls sit far below
 `server.py`'s flat import of this module, so each is handed this file's
 object and there is one copy of each rule in the process - the same thing
-#227's flat import of `_log_event` bought the five calls above it.
+#227's flat import of `_log_event` bought the five calls above it. Since
+#319 neither call is handed them: `register_transactions.py` and
+`server_sync.py` import the five from here themselves, which is the same
+one copy reached without passing through `server.py`.
 
 Headless-safe: nothing here draws, so `server.py` imports it at module
 level. The two windows that drive it, `server_gui.py`'s Manage Assets and
@@ -83,9 +86,14 @@ from datetime import datetime
 # to, which a proposal and an import's verdicts ask before anything is written
 # (103). Imported directly rather than bound, which is what
 # `register_transactions.py` does for `_asset_key_sql` and for its reason.
-# `register_assets` imports nothing of ours, so there is no cycle.
+# `register_assets` imports nothing of ours, so there is no cycle - nothing
+# but `server_log`, since #319, and that imports none of ours either.
 from register_assets import (_IDENTIFIER_TAKEN, _asset_shape_error,
                              _load_assets, _save_asset)
+
+# The System Log's writer, imported from the sibling that defines it since
+# #319 rather than handed over by server.py, which only imported it to pass on.
+from server_log import _log_event
 
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there
@@ -93,11 +101,10 @@ from register_assets import (_IDENTIFIER_TAKEN, _asset_shape_error,
 ASSET_TYPES = None
 DEFAULT_LOOKUP_B64 = None
 LOOKUP_PATH = None
-_log_event = None
 get_db = None
 
 
-def bind(*, asset_types, default_lookup_b64, lookup_path, get_db, log_event):
+def bind(*, asset_types, default_lookup_b64, lookup_path, get_db):
     """Give this module everything it reads out of server.py. Called once.
 
     Keyword-only and exhaustive, the same contract `server_cert.bind()`, the
@@ -117,7 +124,8 @@ def bind(*, asset_types, default_lookup_b64, lookup_path, get_db, log_event):
     import, not a hand-over. Nothing here is re-pointed by
     `tools/server-checks.py` between check groups, so none of the five is a
     callable the way `server_sync.py`'s, `server_log.py`'s and
-    `server_archive.py`'s `db_path` is.
+    `server_archive.py`'s `db_path` is. Four since #319, which imports
+    `_log_event` from `server_log.py` above rather than taking it here.
 
     `default_lookup_b64` is the embedded workbook of rule 11, which stays in
     `server.py` with the two doors that update it; it arrives here as the
@@ -132,11 +140,10 @@ def bind(*, asset_types, default_lookup_b64, lookup_path, get_db, log_event):
     install has one; `tools/server-checks.py` is the only thing that imports
     a second, and it gives each staged copy a `server_lookup` of its own.
     """
-    global ASSET_TYPES, DEFAULT_LOOKUP_B64, LOOKUP_PATH, _log_event
+    global ASSET_TYPES, DEFAULT_LOOKUP_B64, LOOKUP_PATH
     ASSET_TYPES = asset_types
     DEFAULT_LOOKUP_B64 = default_lookup_b64
     LOOKUP_PATH = lookup_path
-    _log_event = log_event
     # `global get_db` is a syntax error where `get_db` is also the
     # parameter, and the moved code calls it bare - so the module global is
     # set the one way left, exactly as the three modules before this did.

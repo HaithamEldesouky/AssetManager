@@ -8,7 +8,7 @@ vocabulary and the queue behind it (`COMMANDS`, `COMMAND_LABELS`,
 console reads it (`_client_rows`), and the stale sweep that clears
 installations nobody has heard from (`_parse_age_threshold`,
 `_format_age_threshold`, `_stale_clients`, `_clear_stale_clients`), and the
-hourly job that runs the same sweep on its own (`_client_sweep_loop`, #268).
+hourly job that runs the same sweep on its own (`_client_sweep_once`, #268).
 
 Lifted out of `server.py` by #226 unchanged - the third of the six clusters
 046 (#220) named and left in it, behind `server_mail.py` and
@@ -46,7 +46,12 @@ bound rather than imported from it, the way `server_sync.py` takes
 `_load_assets` and `_save_asset`: the check-in resolves an Engineer against
 whichever register the `server.py` that bound this module is holding, and a
 direct import would reach whichever copy of that register was imported
-last.
+last. #319 made it a direct import all the same, with `_log_event` from
+`server_log`: what made the worry real was only
+`tools/server_checks/stage.py`'s second server, and its `stage_import`
+empties every sibling out of `sys.modules` for the length of the staged
+import, so this module's import and that `server.py`'s resolve to the one
+staged register.
 
 Nothing here is re-pointed at run time, so no name on the list is handed
 over as a callable the way `server_sync.py` takes `db_path`: `DB_PATH` is
@@ -58,21 +63,24 @@ and neither `ADMIN_CFG` nor `_load_admin_cfg`, the other two names
 import time
 from datetime import datetime, timedelta
 
+# Siblings' names, imported from the modules that define them since #319
+# rather than handed over by server.py, which only imported them to pass them
+# on. See the module docstring for why the two Engineer readers are safe to
+# import under the gate's second server.
+from register_engineers import _member_row, _member_row_by_id
+from server_log import _log_event
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there
 # and here as one thing.
 APP_VERSION = None
 _client_package = None
 _load_server_cfg = None
-_log_event = None
-_member_row = None
-_member_row_by_id = None
 _since_ts = None
 get_db = None
 
 
-def bind(*, app_version, client_package, get_db, load_server_cfg, log_event,
-         member_row, member_row_by_id, since_ts):
+def bind(*, app_version, client_package, get_db, load_server_cfg, since_ts):
     """Give this module everything it reads out of server.py. Called once.
 
     Keyword-only and exhaustive, the same contract `server_cert.bind()`,
@@ -84,10 +92,10 @@ def bind(*, app_version, client_package, get_db, load_server_cfg, log_event,
     are not here - they are stdlib and this module imports them itself.
 
     Called from `server.py` after `_since_ts`, which is the last of the
-    eight to be defined and sits a long way down that file beside the other
+    five (eight until #319) to be defined and sits a long way down that file beside the other
     readers the console draws with. `_load_server_cfg` is #268's addition -
-    `_client_sweep_loop` re-reads it every tick rather than capturing a
-    threshold at start-up, `_sync_loop`'s rule (032). Later than the other
+    `_client_sweep_once` re-reads it every tick rather than capturing a
+    threshold at start-up, `_sync_tick`'s rule (032). Later than the other
     five `bind()`
     calls for that one reason and no other: a name handed over before it
     exists is this pattern's one real failure mode, and nothing here runs
@@ -101,14 +109,11 @@ def bind(*, app_version, client_package, get_db, load_server_cfg, log_event,
     imports a second, and it gives each staged copy a `server_clients` of
     its own.
     """
-    global APP_VERSION, _client_package, _load_server_cfg, _log_event
-    global _member_row, _member_row_by_id, _since_ts
+    global APP_VERSION, _client_package, _load_server_cfg
+    global _since_ts
     APP_VERSION = app_version
     _client_package = client_package
     _load_server_cfg = load_server_cfg
-    _log_event = log_event
-    _member_row = member_row
-    _member_row_by_id = member_row_by_id
     _since_ts = since_ts
     # `global get_db` is a syntax error where `get_db` is also the
     # parameter, and the moved code calls it bare - so the module global is
@@ -481,6 +486,38 @@ def _client_rows():
     return rows
 
 
+def _desktop_session_clients():
+    """The `client_id`s that hold a Desktop Session (ADR-0026, #296).
+
+    Read by Connected Clients' column. Joined on `client_id` alone: a session
+    records which installation logged on, and that is all it is used for here
+    - it carries no authority (ADR-0005).
+    """
+    conn = get_db()
+    try:
+        return {r[0] for r in conn.execute(
+            "SELECT DISTINCT client_id FROM mobile_sessions"
+            " WHERE origin='desktop' AND client_id != ''")}
+    finally:
+        conn.close()
+
+
+def _storekeeper_session_clients():
+    """The `client_id`s that hold a Storekeeper Session (ADR-0027, #302).
+
+    `_desktop_session_clients`' shape and reason: one set read by Connected
+    Clients' column, joined on `client_id` alone. At most one, a Storekeeper
+    Session being held one at a time.
+    """
+    conn = get_db()
+    try:
+        return {r[0] for r in conn.execute(
+            "SELECT DISTINCT client_id FROM mobile_sessions"
+            " WHERE origin='storekeeper' AND client_id != ''")}
+    finally:
+        conn.close()
+
+
 def _parse_age_threshold(text):
     """Parse a "d:h:m" age threshold into days as a float. Raises ValueError.
 
@@ -584,7 +621,7 @@ def _clear_stale_clients(days, actor="Admin (Server GUI)",
     nothing matched, since an Admin asking is an act whether or not the
     answer was zero.
 
-    **Unless `log_when_empty` is False**, which is `_client_sweep_loop`'s
+    **Unless `log_when_empty` is False**, which is `_client_sweep_once`'s
     argument alone (#268): that job ticks hourly rather than once a quarter,
     so a "0 installations removed" entry every single hour would flood the
     System Log with the same nothing, and it is not an Admin asking - the
@@ -619,28 +656,25 @@ def _clear_stale_clients(days, actor="Admin (Server GUI)",
             "remaining": left}, 200
 
 
-def _client_sweep_loop():
+def _client_sweep_once():
     """Background job: run `_clear_stale_clients` hourly, on its own (#268).
 
+    One tick of it: `server.py`'s `_every(3600, ...)` is the loop (#320).
+
     **The threshold is read fresh from `server_config.json` every tick**
-    rather than captured once at start-up - `_sync_loop`'s rule (032) - so an
+    rather than captured once at start-up - `_sync_tick`'s rule (032) - so an
     Admin who saves a new threshold from the Clear Old dialog gets it applied
     on the very next hour, with no restart. `CLEAR_AGE_DEFAULT_DAYS` is what a
     fresh install sweeps with before an Admin has ever opened that dialog.
 
     **`actor="Auto-clear"`** rather than `"Admin (Server GUI)"`, so a
-    `clients.cleared` entry this loop wrote is never mistaken for one an Admin
+    `clients.cleared` entry this job wrote is never mistaken for one an Admin
     confirmed at the console, and **`log_when_empty=False`**, so the sixty
     ticks that found nothing stale in an hour do not become sixty identical
     entries the System Log's readers have to scroll past to find the one that
     mattered.
     """
-    while True:
-        try:
-            days = float(_load_server_cfg().get(
-                "clear_age_threshold_days", CLEAR_AGE_DEFAULT_DAYS))
-            _clear_stale_clients(days, actor="Auto-clear",
-                                 log_when_empty=False)
-        except Exception:
-            pass
-        time.sleep(3600)  # hourly
+    days = float(_load_server_cfg().get(
+        "clear_age_threshold_days", CLEAR_AGE_DEFAULT_DAYS))
+    _clear_stale_clients(days, actor="Auto-clear",
+                         log_when_empty=False)

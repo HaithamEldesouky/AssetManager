@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 from datetime import datetime, timedelta
 
-from server_checks.stage import (M, R, SRC_ALL, SRC_LOG_ALL, SRC_TXN_ALL,
+from server_checks.stage import (DS, SK, M, R, SRC_ALL, SRC_LOG_ALL, SRC_TXN_ALL,
                                  STAGE, _blank_lookup, _call_name, _code,
                                  _stub_lookup, add_txn, bad, checkin, clients,
                                  eq, fresh_db, gui_root, head, log_rows, ok,
@@ -458,7 +458,7 @@ def check_log_write_never_fails_an_operation():
         bad("_log_event raised %s" % (ex,))
     M.DB_PATH = keep
     c = M.app.test_client()
-    r = c.post("/transactions", json={"team_member": "Brian Dawson",
+    r = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
                                       "direction": "Out Store",
                                       "asset_number": "NOPE-1"})
     # Whatever the lookup sheet says about this asset, the point is that the
@@ -468,10 +468,11 @@ def check_log_write_never_fails_an_operation():
     else:
         bad("POST /transactions answered %d" % r.status_code)
     tid = add_txn(db)
-    eq("confirm still works", c.post("/confirm/%d" % tid).status_code, 200)
+    eq("confirm still works", c.post("/confirm/%d" % tid,
+              headers=DS("Brian Dawson")).status_code, 200)
     eq("reject still works",
-       c.post("/reject/%d" % add_txn(db), json={"reason": "no"}).status_code,
-       200)
+       c.post("/reject/%d" % add_txn(db), json={"reason": "no"},
+              headers=DS("Brian Dawson")).status_code, 200)
 
 
 def check_a_transactions_free_text_is_capped_at_entry():
@@ -494,7 +495,7 @@ def check_a_transactions_free_text_is_capped_at_entry():
     _stub_lookup([("2001", "SN-1", "Laptop", ""),
                   ("2002", "SN-2", "Laptop", "")])
 
-    r = c.post("/transactions",
+    r = c.post("/transactions", headers=SK(),
                json={"asset_number": "2001", "team_member": "Brian Dawson",
                      "direction": "Out Store",
                      "notes": "n" * (M._TXN_TEXT_MAX + 4000)})
@@ -518,7 +519,8 @@ def check_a_transactions_free_text_is_capped_at_entry():
 
     tid = add_txn(db)
     r = c.post("/reject/%d" % tid,
-               json={"reason": "r" * (M._TXN_TEXT_MAX + 4000)})
+               json={"reason": "r" * (M._TXN_TEXT_MAX + 4000)},
+               headers=DS("Brian Dawson"))
     eq("an over-long reason still rejects", r.status_code, 200)
     eq("and stored capped", len(txn(db, tid)["rejection_reason"]),
        M._TXN_TEXT_MAX)
@@ -537,7 +539,7 @@ def check_a_transactions_free_text_is_capped_at_entry():
     # A cap is not a refusal, and an ordinary note is not touched by it.
     # A second asset, because 2001 already has a Pending Transaction above
     # and the duplicate-pending guard would answer that instead.
-    r = c.post("/transactions",
+    r = c.post("/transactions", headers=SK(),
                json={"asset_number": "2002", "team_member": "Brian Dawson",
                      "direction": "In Store", "notes": "a short note"})
     eq("an ordinary note is recorded", r.status_code, 201)
@@ -861,21 +863,15 @@ def check_log_retention_is_bounded_both_ways():
         eq("the row cap holds the table at its bound", len(log_rows(db)), 10)
     finally:
         M.server_log.LOG_MAX_ROWS = keep
-    src = ast.get_source_segment(SRC_LOG_ALL, next(
-        n for n in ast.walk(ast.parse(SRC_LOG_ALL))
-        if isinstance(n, ast.FunctionDef)
-        and n.name == "_log_retention_loop")) or ""
-    if "_log_trim(" in src and "3600" in src:
-        ok("the hourly job still applies it")
+    # Since #320 `_start_background_jobs` hands `_log_trim` to the shared
+    # `_every` loop, so the cadence and the start are one line there.
+    starter = ast.unparse(next(
+        n for n in ast.walk(ast.parse(SRC_ALL)) if isinstance(n, ast.FunctionDef)
+        and n.name == "_start_background_jobs"))
+    if "target=_every, args=(3600, _log_trim)" in starter:
+        ok("the hourly job still applies it, and is still started")
     else:
         bad("nothing applies the retention on a timer any more")
-    starter = ast.get_source_segment(SRC_ALL, next(
-        n for n in ast.walk(ast.parse(SRC_ALL)) if isinstance(n, ast.FunctionDef)
-        and n.name == "_start_background_jobs")) or ""
-    if "_log_retention_loop" in starter:
-        ok("and the job is still started")
-    else:
-        bad("nothing starts the retention job")
 
 
 def check_every_door_to_deleting_a_transaction_is_logged():

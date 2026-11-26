@@ -471,10 +471,13 @@ def check_the_staged_certificate_is_written_by_one_function():
     # from server.py, where they are still resolved. A name assigned the
     # path is what this counts, so it is listed rather than filtered out -
     # a second binder would be a second answer to where the staged pair is.
+    # #287 adds `manage_users`: a Mobile Session's fingerprint is marked
+    # against the staged certificate, so the card reads the staged path - a
+    # read of the certificate only, never the key, and no route.
     eq("only these functions name the staged paths at all",
        sorted(writers), ["_cut_over_cert", "_push_next_cert",
                          "_stage_new_cert", "bind", "client_list",
-                         "list_clients",
+                         "list_clients", "manage_users",
                          "serve_cert_next", "server_settings"])
     keyed = set()
     for tree in trees:
@@ -934,7 +937,8 @@ def check_the_cutover_replaces_the_live_pair():
         # have agreed with the bug.
         #
         # `M.server_cert` and not this package's own handle: `_iis_host` is a
-        # module global of server_cert.py, put there by bind(), and that is
+        # module global of server_cert.py, put there by bind() (by its own
+        # `from server_iis import _iis_host` since #319), and that is
         # the copy `_cut_over_cert` reads - the same reason stage.py keeps IM
         # for server_iis.py.
         CM = M.server_cert
@@ -1257,11 +1261,11 @@ def check_the_live_certificate_is_watched_for_expiry():
                 with io.open(p, "wb") as f:
                     f.write(data)
 
-    # Wired into the daily job beside _log_retention_loop and _sync_loop,
-    # the way system_log.py's own group holds _log_trim to _log_retention_loop.
+    # Wired into the daily job beside _log_trim and _sync_tick, the way
+    # system_log.py's own group holds _log_trim to its hourly `_every` (#320).
     src = ast.unparse(ast.parse(SRC))
     eq("started from _start_background_jobs",
-       "_cert_expiry_loop" in src, True)
+       "target=_every, args=(86400, _cert_expiry_check)" in src, True)
 
 
 def check_the_server_settings_panel_shows_the_expiry():

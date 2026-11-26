@@ -117,7 +117,7 @@ def check_the_source_mode_shortcut_carries_the_app_icon():
        False)
 
     source = IN._shortcut_vbs("C:\\Py\\pythonw.exe",
-                              "Asset Notifier \u2014 Brian Dawson",
+                              "Asset Notifier \u2014 Brian",
                               '"C:\\App\\run_notifier.pyw"', "C:\\App",
                               "C:\\App\\app.ico")
     eq("a source-mode one points at the .ico beside the app",

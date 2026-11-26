@@ -12,7 +12,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta
 
-from server_checks.stage import (M, R, SRC_ALL, SRC_TXN_ALL, _admin,
+from server_checks.stage import (DS, SK, M, R, SRC_ALL, SRC_TXN_ALL, _admin,
                                  _blank_lookup, _owners_of, _stub_lookup, bad,
                                  eq, fresh_db, head, ok, stage_name, txn)
 
@@ -70,7 +70,7 @@ def check_the_endpoint_ignores_a_supplied_timestamp():
     _blank_lookup()
     c = M.app.test_client()
 
-    r = c.post("/transactions", json={
+    r = c.post("/transactions", headers=SK(), json={
         "team_member": "Brian Dawson", "direction": "Out Store",
         "asset_number": "TS-1", "timestamp": "2001-01-01T00:00:00"})
     eq("the submission is accepted", r.status_code, 201)
@@ -217,7 +217,7 @@ def check_the_lookup_sheet_lives_in_the_database():
     eq("GET /lookup answers off it too, on either identifier",
        [c.get("/lookup?q=%s" % q).get_json().get("asset_number")
         for q in ("2100", "SN-100")], ["2100", "2100"])
-    r = c.post("/transactions", json={"team_member": "Brian Dawson",
+    r = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
                                       "direction": "Out Store",
                                       "asset_number": "NOT-HERE"})
     eq("rule 6 refuses an asset the table does not hold",
@@ -262,7 +262,7 @@ def check_the_lookup_sheet_lives_in_the_database():
     _blank_lookup()
 
 
-# -- Origin (#282) ------------------------------------------------------------
+# -- Origin (#282, ADR-0023) --------------------------------------------------
 
 def _log_data(db, event):
     import json
@@ -279,19 +279,19 @@ def check_confirm_and_reject_write_a_desktop_origin():
     db = fresh_db()
     _blank_lookup()
     c = M.app.test_client()
-    a = c.post("/transactions", json={"team_member": "Brian Dawson",
+    a = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
         "direction": "Out Store", "asset_number": "OR-1"}).get_json()["id"]
-    b = c.post("/transactions", json={"team_member": "Brian Dawson",
+    b = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
         "direction": "Out Store", "asset_number": "OR-2"}).get_json()["id"]
     eq("a Pending row has no Origin", txn(db, a)["origin"], None)
     # The body names an origin; the route must not believe it.
-    eq("confirm answers", c.post("/confirm/%d" % a,
-       json={"origin": "tampered"}).status_code, 200)
-    eq("confirm writes desktop, not the body's claim", txn(db, a)["origin"],
+    eq("confirm answers", c.post("/confirm/%d" % a, headers=DS("Brian Dawson"),
+       json={"origin": "mobile"}).status_code, 200)
+    eq("confirm writes desktop, not the body's mobile", txn(db, a)["origin"],
        "desktop")
-    eq("reject answers", c.post("/reject/%d" % b,
-       json={"reason": "no", "origin": "tampered"}).status_code, 200)
-    eq("reject writes desktop, not the body's claim", txn(db, b)["origin"],
+    eq("reject answers", c.post("/reject/%d" % b, headers=DS("Brian Dawson"),
+       json={"reason": "no", "origin": "mobile"}).status_code, 200)
+    eq("reject writes desktop, not the body's mobile", txn(db, b)["origin"],
        "desktop")
     eq("the confirmed entry carries origin and the Engineer",
        _log_data(db, "transaction.confirmed")[-1],
@@ -300,7 +300,8 @@ def check_confirm_and_reject_write_a_desktop_origin():
        _log_data(db, "transaction.rejected")[-1],
        {"origin": "desktop", "engineer": "Brian Dawson"})
     eq("a refused confirm leaves the Origin alone",
-       (c.post("/confirm/%d" % a, json={}).status_code, txn(db, a)["origin"]),
+       (c.post("/confirm/%d" % a, json={},
+                headers=DS("Brian Dawson")).status_code, txn(db, a)["origin"]),
        (409, "desktop"))
 
 
@@ -314,12 +315,12 @@ def check_an_auto_approve_creation_writes_an_auto_origin():
     conn.commit()
     conn.close()
     c = M.app.test_client()
-    auto = c.post("/transactions", json={"team_member": "Brian Dawson",
+    auto = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
         "direction": "Out Store", "asset_number": "OR-3",
-        "origin": "tampered"}).get_json()["id"]
-    plain = c.post("/transactions", json={"team_member": "Carol Evans",
+        "origin": "mobile"}).get_json()["id"]
+    plain = c.post("/transactions", headers=SK(), json={"team_member": "Carol Evans",
         "direction": "Out Store", "asset_number": "OR-4",
-        "origin": "tampered"}).get_json()["id"]
+        "origin": "mobile"}).get_json()["id"]
     eq("an Auto-Approve row is auto, whatever the body said",
        txn(db, auto)["origin"], "auto")
     eq("an ordinary Pending row has none, whatever the body said",
@@ -331,19 +332,19 @@ def check_origin_is_returned_by_pending_and_transactions():
     db = fresh_db()
     _blank_lookup()
     c = M.app.test_client()
-    a = c.post("/transactions", json={"team_member": "Brian Dawson",
+    a = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
         "direction": "Out Store", "asset_number": "OR-5"}).get_json()["id"]
-    b = c.post("/transactions", json={"team_member": "Brian Dawson",
+    b = c.post("/transactions", headers=SK(), json={"team_member": "Brian Dawson",
         "direction": "Out Store", "asset_number": "OR-6"}).get_json()["id"]
-    pend = c.get("/pending/Brian Dawson").get_json()
+    pend = c.get("/pending/Brian Dawson", headers=DS("Brian Dawson")).get_json()
     eq("every pending row has the key",
        [("origin" in r) for r in pend], [True, True])
-    c.post("/confirm/%d" % a)
-    rows = {r["id"]: r for r in c.get("/transactions").get_json()}
+    c.post("/confirm/%d" % a, headers=DS("Brian Dawson"))
+    rows = {r["id"]: r for r in c.get("/transactions", headers=SK()).get_json()}
     eq("/transactions returns it for a decided row", rows[a]["origin"], "desktop")
     eq("  and null for a Pending one", rows[b]["origin"], None)
     eq("/export returns it too",
-       {r["id"]: r["origin"] for r in c.get("/export").get_json()}[a], "desktop")
+       {r["id"]: r["origin"] for r in c.get("/export", headers=SK()).get_json()}[a], "desktop")
 
 
 def check_migration_017_backfills_auto_only_where_auto_approved():

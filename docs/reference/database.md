@@ -24,7 +24,7 @@ cancelled_at     TEXT DEFAULT ''
 cancelled_by     TEXT DEFAULT ''
 cancel_reason    TEXT DEFAULT ''
 auto_approved    INTEGER DEFAULT 0   -- 1 = Confirmed at creation, nobody was asked
-origin           TEXT                -- 'desktop' | 'auto', NULL = decided before this existed
+origin           TEXT                -- 'desktop' | 'mobile' | 'auto', NULL = decided before this existed
 ```
 
 `init_db()` runs `ALTER TABLE` if older databases are missing `rejection_reason`, `asset_number`, `asset_model`, the four cancel columns, `auto_approved` or `origin` — preserve this auto-migration logic when touching the schema.
@@ -52,12 +52,12 @@ is the movement's own time and may be backdated by an admin. Migration
 `014_transaction_auto_approved` adds it and `init_db()` adds it idempotently as
 well, and **a downgrade keeps it**.
 
-**`origin` is where a decided Transaction's answer came from** (#282):
-`desktop` or `auto`. The Asset Server decides it from the route the
+**`origin` is where a decided Transaction's answer came from** (#282, ADR-0023):
+`desktop`, `mobile` or `auto`. The Asset Server decides it from the route the
 answer came through and never reads it from a request body: `POST /confirm/<id>`
 and `POST /reject/<id>` write `desktop`, `_create_transaction` writes `auto` for
-an Auto-Approve Engineer, and `_auto_accept_pass` writes `auto` for each row it
-Auto-Accepts. A Pending
+an Auto-Approve Engineer, `_auto_accept_pass` writes `auto` for each row it
+Auto-Accepts, and the mobile routes (ticket 110) will write `mobile`. A Pending
 row has no Origin (NULL). **NULL also means "decided before Origin existed"** and
 shows no label: the backfill sets `auto` where `auto_approved = 1` and nothing
 else, because the Auto-Accept pass left no mark on the rows it confirmed, so
@@ -393,6 +393,51 @@ record that a machine was ever told to do something. Migration
 index, `init_db()` creates both idempotently as well, and **a downgrade keeps
 the table** and drops only the index.
 
+Table `mobile_sessions` (one row per phone an Engineer is signed in on, #285, ADR-0024,
+one per desktop Notifier an Engineer is logged on at, ADR-0026, and at most one
+Storekeeper Session, ADR-0027):
+
+```
+id               INTEGER PRIMARY KEY AUTOINCREMENT
+token_hash       TEXT NOT NULL UNIQUE   -- SHA-256 of the token; the token itself is never stored
+member_id        INTEGER NOT NULL       -- team_members.id, not the name: a Rename keeps the session; 0 for the Storekeeper Session
+phone_model      TEXT DEFAULT ''
+created_at       TEXT NOT NULL
+last_used_at     TEXT NOT NULL          -- the one-day lifetime is measured from here; every request moves it
+cert_fingerprint TEXT DEFAULT ''        -- the certificate the phone last said it verified against
+temporary        INTEGER DEFAULT 0      -- 1 = issued against a Temporary Own Password; may call only /mobile/v1/password and /mobile/v1/logout
+origin           TEXT DEFAULT 'mobile'  -- 'mobile' (a phone's Mobile Session), 'desktop' (a Desktop Session) or 'storekeeper' (the Storekeeper Session); a token opens only routes of its own origin
+client_id        TEXT DEFAULT ''        -- the Client a Desktop or Storekeeper Session was issued at; recorded for the Admin, proves nothing
+```
+
+**The token is stored only as a hash**, a plain SHA-256 and not ADR-0008's salted
+PBKDF2: that is for a password a person chose and could be guessed, this is 256
+random bits a machine chose, and it is looked up by its hash on every request.
+**There is no revoked flag.** A session that ends - a logout, an Own Password
+changing, an Admin setting a Temporary one, the Engineer being removed, the
+Admin's revocation - is deleted, and the System Log (`mobile.logout`,
+`mobile.revoked`) is the record that it existed. `member_id` is not a declared
+foreign key, for the reason `client_commands.client_id` is not one; removing an
+Engineer deletes their rows in `_delete_member`. An idle Mobile Session is
+swept as a session is issued; **a Desktop Session never expires from disuse**
+and is ended only by `POST /auth/logout` and the endings above, which reach
+both origins through `end_sessions` (ADR-0026). **The Storekeeper Session**
+(ADR-0027) is a row with `origin = 'storekeeper'` and `member_id = 0`: the
+Storekeeper is not a `team_members` row, the column is `NOT NULL` and SQLite
+cannot drop that without rebuilding the table, and no `team_members.id` is 0.
+Every Engineer ending deletes by `member_id`, so none reaches it, and Manage
+Users lists sessions by `member_id`, so it never appears there. One is held at
+a time - opening another deletes it first - it never expires from disuse, and
+`end_storekeeper_session` is the Admin's revocation. No migration: `origin` is
+free text. The lock-out counters are **not** in this table: they are in
+memory, and a restart clearing them is accepted. Migration `018_mobile_sessions`
+creates the table and its `(member_id)` index, `init_db()` creates both
+idempotently as well, and **a downgrade keeps the table** and drops only the
+index. Migration `019_desktop_sessions` adds `origin` and `client_id`, with no
+backfill - every earlier row was a phone's, which the default says - and
+`init_db()`'s idempotent `ALTER TABLE` adds them too; its downgrade drops
+neither.
+
 Table `asset_proposals` (one row per asset somebody is holding that the
 register does not have yet):
 
@@ -495,7 +540,7 @@ entry shipped by a Client names that machine rather than the hop it arrived
 over - `remote.action` beside it having recorded a delegated capability password
 as used by the server on itself.
 
-**Retention is two bounds, applied hourly** by `_log_retention_loop` and never
+**Retention is two bounds, applied hourly** by `_every(3600, _log_trim)` and never
 on a request: `LOG_RETENTION_DAYS` (90) drops anything older, and `LOG_MAX_ROWS`
 (50000) drops anything beyond that many. Two rather than one because the
 endpoint is unauthenticated - an age bound alone cannot bound a table anybody on

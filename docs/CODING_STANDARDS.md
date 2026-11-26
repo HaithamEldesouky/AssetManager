@@ -45,17 +45,21 @@ defaults holding a different object than callers compare against. A value the ow
 **re-points while running** is handed over as a **callable** rather than as itself
 (`db_path`), because a copy taken at `bind()` is the value as it was then.
 
-**What a new module owes.** Four lists name the modules of this repo, nothing derives
-them and no gate holds them, so a new module is added to each by hand: `MAP` in
-`tools/gate.py`, the two staging lists in `tools/server_checks/stage.py`, and the staging
-block in `tools/client_checks/stage.py` with the `SRC_FILES` tuple beside it. The lists that
-used to belong on this paragraph are gate-held now and are not the reader's job -
-`$SourceFiles` in `tools/package.ps1`, `tools/dev-run.ps1`'s staged lists, and `$Payload`
-in `tools/bundle-client.ps1` against `SOURCE_FILES` in `installer.py`, each of which
-`cascade-audit.py` will name a missing module in. Of the four that are left, `SRC_FILES`
-is the one that costs coverage rather than a run: it is the list of files read as *text*,
-so a module missing from it is never swept and the suite goes on passing about less and
-less.
+**What a new module owes.** A name like its neighbours', and nothing else by hand since
+145. `MAP` in `tools/gate.py` matches the server's modules as
+`^(server\w*|register_\w+|gui_\w+)\.py$` and the clients' as
+`^(storekeeper|notifier)_\w+\.py$`, and `gate.py` runs RED on a module at the repo root
+that no row names - so a module whose name fits none of the patterns owes a pattern there,
+and is told so. The staging lists derive the rest: `SERVER_SRC` in
+`tools/server_checks/stage.py` is read off the repo root by the server pattern, and the
+staging block and `SRC_FILES` in `tools/client_checks/stage.py` out of `SOURCE_FILES` in
+`installer.py`. The lists that used to belong on this paragraph are gate-held and are not
+the reader's job either - `$SourceFiles` in `tools/package.ps1`, `tools/dev-run.ps1`'s
+staged lists, and `$Payload` in `tools/bundle-client.ps1` against `SOURCE_FILES` in
+`installer.py`, each of which `cascade-audit.py` will name a missing module in. `SRC_FILES`
+was the one that cost coverage rather than a run while it was written by hand: it is the
+list of files read as *text*, so a module missing from it is never swept and the suite
+goes on passing about less and less - and `notifier_pending.py` had gone missing from it.
 
 The modules, and what each one is. `tools/server-checks.py`, here and below, names the
 server suite by the front door `gate.py` runs; the checks themselves have lived in
@@ -98,22 +102,27 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   and write the `assets` table, called from `server.py`'s lookup routes, from
   `server_gui.py`'s three asset windows as `S.<name>`, and directly by
   `tools/server-checks.py`. It opens no connection of its own - `server.py`
-  hands it `get_db` and `_log_event` through `bind()` at import, the way
-  `server_cert.py` takes its paths.
+  hands it `get_db` through `bind()` at import, the way
+  `server_cert.py` takes its paths, and `_log_event` it imports from
+  `server_log.py`, a sibling (#319).
 - `register_transactions.py` — the Transactions register (#216): the four
   functions that read and write the `transactions` table, called from
   `server.py`'s eleven transaction routes, from `server_gui.py`'s Manage
   Records as `S.<name>`, and directly by `tools/server-checks.py`. It takes
-  `get_db` and twelve more names through `bind()` the same way, and it imports
+  `get_db` and ten more names through `bind()` the same way, and it imports
   `register_assets` for `_asset_key_sql` — which asset a Transaction is about
-  is the other register's rule, asked for rather than worded twice.
+  is the other register's rule, asked for rather than worded twice — and,
+  since #319, `server_log` for `_log_event` and `server_lookup` for
+  `_load_lookup_table`.
 - `register_engineers.py` — the Engineers register (#217): the six
   functions that read and write the `team_members` table, called from
   `server.py`'s member routes, from `server_gui.py`'s Manage Users as
   `S.<name>`, and directly by `tools/server-checks.py`. It takes `get_db` and
-  ten more names through `bind()` the same way, and imports nothing: an
+  nine more names through `bind()` the same way, and imports no register: an
   Engineer carries no asset identity, so unlike `register_transactions.py` it
-  has no other register to ask. `_KEEP` goes the other way — a sentinel
+  has no other register to ask. It imports `_log_event` from `server_log`
+  (#319), and keeps `end_mobile_sessions` bound: `server_mobile.py` imports
+  `_member_row` from here, so that direction of the pair is the hand-over. `_KEEP` goes the other way — a sentinel
   compared by identity, defined beside the `_save_member` signature that
   defaults to it and imported back into `server.py`, because one bound after
   import would leave those defaults holding a different object than callers
@@ -123,8 +132,10 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   that decide which System Log entry reaches a mailbox. Called from
   `server.py`'s three `/admin/mail*` and `/admin/notify_rules` routes, from
   `server_gui.py`'s Mail Settings and Notification Rules windows as
-  `S.<name>`, and directly by `tools/server-checks.py`. It takes eight names
-  through `bind()` the same way — two of them `_secret_set` and
+  `S.<name>`, and directly by `tools/server-checks.py`. It takes six names
+  through `bind()` the same way, and since #319 imports `_log_event`,
+  `LOG_LEVELS` and `event_sentence` from `server_log`, whose `bind()` keeps
+  being handed `_notify_of` — two of the six are `_secret_set` and
   `_secret_get`, which stayed in `server.py` because the external asset
   system's credential is their other caller. `_KEEP` it imports from
   `register_engineers` rather than taking through `bind()`, for the reason
@@ -134,11 +145,13 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   read of another system's asset list and the reconcile that folds it into
   the Assets register, with the three wrappers that name `sync_secret.dat`.
   Called from no route at all — `server_gui.py`'s Asset Sync window calls
-  all of it as `S.<name>`, `_start_background_jobs` starts `_sync_loop`,
+  all of it as `S.<name>`, `_start_background_jobs` runs `_sync_tick`,
   and `tools/server-checks.py` drives it against a stubbed opener. It takes
-  fifteen names through `bind()` the same way, two of them the
-  `_secret_set`/`_secret_get` pair `server_mail.py` also takes. One of the
-  fifteen is `db_path`, and it is handed over as a **callable** rather than
+  seven names through `bind()` the same way, two of them the
+  `_secret_set`/`_secret_get` pair `server_mail.py` also takes, and since
+  #319 imports the eight siblings' names it once took from `server_log`,
+  `register_assets` and `server_lookup`. One of the
+  seven is `db_path`, and it is handed over as a **callable** rather than
   the path: `DB_PATH` is resolved at `server.py`'s import and re-pointed by
   the gate between check groups, so a copy taken at `bind()` would be the
   path as it was then. `_sync_admin_cfg` stayed in `server.py` — it shares
@@ -152,14 +165,17 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   routes sat inside its own banner rather than down in the Routes section,
   and the banner was split where the first `@app.route` starts — a module of
   what the routes call, not of the routes, which is the shape 041-043 took
-  and what keeps `@app`, `@door` and `jsonify` out of the file. Seven names
+  and what keeps `@app`, `@door` and `jsonify` out of the file. Five names
   come through `bind()`, and that call sits below `_since_ts` rather than
-  beside the other five: it is the last of the seven to be defined, and a
+  beside the other five: it is the last of the five to be defined, and a
   name handed over before it exists is this pattern's one real failure
-  mode. Two of the seven are `_member_row` and `_member_row_by_id`, bound
-  rather than imported from `register_engineers` so the check-in resolves an
+  mode. `_member_row` and `_member_row_by_id` were bound rather than
+  imported from `register_engineers` until #319, so the check-in resolved an
   Engineer against whichever register the `server.py` that bound this module
-  is holding.
+  was holding; they are imported now, with `_log_event` from `server_log`,
+  because `tools/server_checks/stage.py`'s `stage_import` empties every
+  sibling out of `sys.modules` for a staged import, so a staged server and
+  its `server_clients` reach the same staged register.
 - `server_log.py` — the System Log (#227): the one writer every act in
   this build passes through, the words a row reads as, the readers the
   console's System Log window draws with, the clear behind its button, the
@@ -169,9 +185,10 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   routes and what keeps `@app`, `@door` and `jsonify` out of the file.
   Three names come through `bind()`, and that call sits **above** the
   block that binds `server_cert`, the three registers and `server_gui`
-  rather than inside it: every one of those is handed `_log_event`, and a
+  rather than inside it: every one of those was handed `_log_event`, and a
   name handed over before it exists is this pattern's one real failure
-  mode. One of the three is `db_path`, a **callable** for
+  mode. Since #319 only `server_gui` is handed it; the other modules import
+  it from here. One of the three is `db_path`, a **callable** for
   `server_sync.py`'s reason. `EVENT_SENTENCES` moved with it, so the
   `CLAUDE.md` cascade row for a `_log_event` call names this file now.
 - `server_archive.py` — backup, restore, the schema migrations and the
@@ -183,7 +200,8 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   its Manage Records as `S.<name>`, and directly by
   `tools/server-checks.py`. **No route moved with it** — there is no
   `@app.route` in the lifted block at all, so unlike #226 there was no
-  banner to split. Twelve names come through `bind()`, one of them
+  banner to split. Ten names come through `bind()` (`_log_event` and
+  `event_phrase` imported from `server_log` since #319), one of them
   `db_path`, a **callable** for `server_sync.py`'s reason. The three
   `os.path.join(BASE_DIR, ...)` constants the block defined —
   `MIGRATIONS_DIR`, `RESTORE_ASIDE_DIR` and `CERT_ROLLBACK_DIR` —
@@ -199,7 +217,8 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   asks what the sheet says. Called from `server.py`'s nine `/lookup*`
   and `/asset*` routes, from `server_gui.py`'s Manage Assets and Asset
   Proposals as `S.<name>`, and directly by `tools/server-checks.py`.
-  **No route moved with it.** Five names come through `bind()` and none
+  **No route moved with it.** Four names come through `bind()` (`_log_event`
+  imported from `server_log` since #319) and none
   is a callable — nothing on the list is re-pointed between check
   groups. It **imports `register_assets`** for `_save_asset`,
   `_load_assets` and `_IDENTIFIER_TAKEN` rather than taking them over
@@ -209,6 +228,17 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   them and not a second interface onto them.
   `DEFAULT_LOOKUP_B64` stayed in `server.py` (rule 11) and arrives
   here over `bind()`.
+- `server_mobile.py` — the Mobile Session (#285): sign-in, the token check, an Own
+  Password replaced from the phone and every way a session ends, over
+  `mobile_sessions`. **The three `/mobile/v1/*` routes stayed in `server.py`**, the
+  shape #226 gave the `/clients*` routes. The Desktop Session is the same table
+  with `origin = 'desktop'` (ADR-0026), issued by `desktop_login` and checked by
+  the same `authenticate`; the Storekeeper Session is `origin = 'storekeeper'`
+  with `member_id = 0` (ADR-0027), issued by `storekeeper_login`. Five names come through `bind()`, and
+  `register_engineers.bind()` is handed `end_sessions` in return;
+  `_member_row` and `_log_event` it imports from `register_engineers` and
+  `server_log` (#319). Its `clock` is a
+  plain attribute so a check can hold time still.
 - `storekeeper_app.py`, `notifier_app.py`, `installer.py` — one app each, one window each.
 - `notifier_pending.py` — the Notifier's Pending decisions, below the window (#208):
   what a Confirm or a Reject means, the offline hold, and the order the popup queue is
@@ -236,7 +266,8 @@ the client suite the same way, its checks having lived in `tools/client_checks/`
   `notifier_pending.py`'s reason — the Notifier has no store to export.
 - `common.py` — the wire layer the three *clients* share: pinned-certificate session,
   port-change cascade, certificate refresh, password check, update state, client identity,
-  each app's config.json read over its own defaults, and the client package check.
+  each app's config.json read over its own defaults, the client package check, and
+  the session token's DPAPI storing (#300), the file it goes in being each app's.
   The server does not import it, on purpose.
 - `ui_kit.py` — the buttons, the palette and the app icon the three windows
   share. A depth layer stood beside it in `ui_glass.py` from #222 until 074

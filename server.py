@@ -38,10 +38,10 @@ import ui_kit
 # and window alike, was written against them. It draws nothing, so this import
 # is safe at module level; bind() below hands it the paths and the helpers.
 import server_cert
-from server_cert import (CERT_ERROR_DAYS, CERT_NEXT_DAYS, CERT_WARN_DAYS,
+from server_cert import (CERT_ERROR_DAYS, CERT_WARN_DAYS,
                          _bind_cert_command, _cert_expiry, _cert_expiry_check,
-                         _cert_expiry_loop, _cert_fingerprint, _cert_names,
-                         _cert_to_pem, _clients_behind_staged, _cut_over_cert,
+                         _cert_fingerprint, _cert_names,
+                         _clients_behind_staged, _cut_over_cert,
                          _export_public_cert, _push_next_cert,
                          _stage_new_cert)
 
@@ -55,7 +55,8 @@ from server_cert import (CERT_ERROR_DAYS, CERT_NEXT_DAYS, CERT_WARN_DAYS,
 # bind() below hands it BASE_DIR, PORT and IIS_STATE_PATH.
 import server_iis
 from server_iis import (_bind_port_command, _iis_host, _iis_tls_bound,
-                        _iis_served_undetected, _port_serves_tls,
+                        _iis_served_undetected, _iis_site_name,
+                        _port_serves_tls,
                         _recycle_pool_command, _remote_tls_ok)
 
 # The four functions that read and write the `assets` table, and the refusal
@@ -65,7 +66,8 @@ from server_iis import (_bind_port_command, _iis_host, _iis_tls_bound,
 # because every call site, route and window alike, was written against the
 # bare names, and `server_gui.py` reaches them as `S.<name>` off this module.
 # It draws nothing and opens no connection of its own, so this import is safe
-# at module level; bind() below hands it `get_db` and `_log_event`.
+# at module level; bind() below hands it `get_db`, and `_log_event` it has
+# imported from `server_log` itself since #319.
 import register_assets
 from register_assets import (_IDENTIFIER_TAKEN, _asset_key_sql, _delete_asset,
                              _load_assets, _save_asset)
@@ -78,8 +80,9 @@ from register_assets import (_IDENTIFIER_TAKEN, _asset_key_sql, _delete_asset,
 # Imported flat because every call site, route and window alike, was written
 # against the bare names, and `server_gui.py` reaches them as `S.<name>` off
 # this module. It draws nothing and opens no connection of its own, so this
-# import is safe at module level; bind() below hands it the thirteen names the
-# moved code reads here.
+# import is safe at module level; bind() below hands it the eleven names the
+# moved code reads here, `_log_event` and `_load_lookup_table` being imported
+# from their own modules since #319.
 import register_transactions
 from register_transactions import (_cancel_transaction, _create_transaction,
                                    _modify_transaction, _pending_rows)
@@ -115,8 +118,8 @@ from register_engineers import (_KEEP, _delete_member, _member_row,
 # stored-secret pair and the external asset system is the other caller - so
 # they are on the `bind()` list below rather than in that module. It draws
 # nothing and opens nothing of its own, so this import is safe at module
-# level; bind() further down hands it the eight names the moved code reads
-# here.
+# level; bind() further down hands it the six names the moved code reads
+# here, the System Log's three being imported from `server_log` since #319.
 import server_mail
 from server_mail import (_NOTIFY_HOURLY_MAX, _NOTIFY_MIN_SECS,
                          _SMTP_PORT_DEFAULT, _notify_gate, _notify_of,
@@ -132,20 +135,21 @@ from server_mail import (_NOTIFY_HOURLY_MAX, _NOTIFY_MIN_SECS,
 # and folds it into the Assets register, never deletes, never overwrites a
 # field this register has already filled in, and never writes outward. No
 # route here reaches it at all - `server_gui.py`'s Asset Sync window calls
-# all of it as `S.<name>`, `_start_background_jobs` below starts
-# `_sync_loop`, and `tools/server-checks.py` drives it against a stubbed
+# all of it as `S.<name>`, `_start_background_jobs` below runs
+# `_sync_tick` every minute, and `tools/server-checks.py` drives it against a stubbed
 # opener. Imported flat because every call site was written against the
 # bare names. `_sync_admin_cfg` did **not** go with it: it shares the
 # prefix and nothing else, being the helper that re-reads
 # `admin_config.json` where a second process has written it, and it stays
 # beside the credential it is about. It draws nothing and opens nothing of
 # its own, so this import is safe at module level; bind() further down
-# hands it the fifteen names the moved code reads here.
+# hands it the seven names the moved code reads here, the eight siblings'
+# names it once took being imported from their own modules since #319.
 import server_sync
 from server_sync import (_SYNC_AUTH_MODES, _SYNC_NO_DPAPI, _sync_cfg,
-                         _sync_fetch, _sync_keys, _sync_last_run,
-                         _sync_loop, _sync_mapping, _sync_names,
-                         _sync_reconcile, _sync_rows, _sync_run,
+                         _sync_fetch, _sync_last_run,
+                         _sync_mapping, _sync_tick,
+                         _sync_reconcile, _sync_run,
                          _sync_secret_get, _sync_secret_set,
                          _sync_secret_stored, _sync_state, _sync_summary,
                          _sync_url)
@@ -159,23 +163,25 @@ from server_sync import (_SYNC_AUTH_MODES, _SYNC_NO_DPAPI, _sync_cfg,
 # sat inside its own banner, and #226 split that banner where the first
 # `@app.route` starts, which is the shape 041-043 took and leaves `@app`,
 # `@door` and `jsonify` out of that module entirely. `server_gui.py`'s
-# Connected Clients window reaches it as `S.<name>`, `server_cert.bind()`
-# below is handed four of its function objects, and
+# Connected Clients window reaches it as `S.<name>`, `server_cert.py`
+# imports four of its function objects (handed over by bind() until #319), and
 # `tools/server-checks.py` drives the queue, the status and the sweep
 # directly. Imported flat because every call site, route and window alike,
 # was written against the bare names. It draws nothing and opens nothing of
 # its own, so this import is safe at module level; bind() further down
-# hands it the seven names the moved code reads here.
+# hands it the five names the moved code reads here.
 import server_clients
-from server_clients import (CLEAR_AGE_DEFAULT_DAYS, CLEAR_AGE_MIN_DAYS,
+from server_clients import (CLEAR_AGE_DEFAULT_DAYS,
                             COMMANDS, COMMAND_LABELS, COMMAND_TTL_DAYS,
                             _APP_PACKAGE_KEY, _CHECKIN_FIELDS, _CHECKIN_MAX,
-                            _CHECKIN_MEMBER_AT, _COMMAND_CONFLICTS,
+                            _COMMAND_CONFLICTS,
                             _clear_stale_clients, _client_rows,
-                            _client_sweep_loop, _command_rows,
-                            _command_status, _format_age_threshold,
+                            _client_sweep_once, _command_rows,
+                            _command_status, _desktop_session_clients,
+                            _format_age_threshold,
                             _parse_age_threshold, _queue_command,
-                            _record_checkin, _stale_clients)
+                            _record_checkin, _stale_clients,
+                            _storekeeper_session_clients)
 
 # The System Log - its own module since #227, the fourth of the six clusters
 # 046 (#220) named and left in this file. The one writer every act in this
@@ -190,16 +196,17 @@ from server_clients import (CLEAR_AGE_DEFAULT_DAYS, CLEAR_AGE_MIN_DAYS,
 # window's, the other modules' `bind()` lists and the gate's - was written
 # against the bare names, and because `_log_event` has to be a live object
 # here before the block that hands it to `server_cert`, the three registers
-# and `server_gui`. It draws nothing and opens nothing of its own, so this
+# and `server_gui`. (Since #319 only `server_gui` is handed it; the others
+# import it from `server_log` themselves.) It draws nothing and opens nothing of its own, so this
 # import is safe at module level; bind() further down hands it the three
 # names the moved code reads here.
 import server_log
 from server_log import (EVENT_SENTENCES, LOG_COMPONENTS, LOG_LEVELS,
-                        LOG_MAX_ROWS, LOG_RETENTION_DAYS, _DIFF_HEAD,
-                        _DIFF_PART, _DIFF_TAIL, _LOG_BATCH_MAX,
+                        LOG_MAX_ROWS, LOG_RETENTION_DAYS,
+                        _LOG_BATCH_MAX,
                         _LOG_DB_TIMEOUT, _LOG_DETAIL_MAX, _LOG_FIELD_MAX,
                         _log_clear, _log_client, _log_diff, _log_entry,
-                        _log_event, _log_event_names, _log_retention_loop,
+                        _log_event, _log_event_names,
                         _log_rows, _log_trim, _record_log, event_phrase,
                         event_sentence)
 # Backup, restore, the schema migrations and the archive - their own module
@@ -220,15 +227,16 @@ from server_log import (EVENT_SENTENCES, LOG_COMPONENTS, LOG_LEVELS,
 # would take them out of `tools/cascade-audit.py`'s `BESIDE_MODULES` scan,
 # and `CERT_ROLLBACK_DIR` is read by `server_cert.py` alone anyway. It draws
 # nothing and opens nothing of its own, so this import is safe at module
-# level; bind() further down hands it the twelve names the moved code reads
-# here.
+# level; bind() further down hands it the ten names the moved code reads
+# here, `_log_event` and `event_phrase` being imported from `server_log` since
+# #319.
 import server_archive
 from server_archive import (BACKUP_EXCLUDED, BACKUP_KIND,
                             BACKUP_MANIFEST_NAME, _ARCHIVE_COLS, _backup_db,
                             _backup_members, _export_log_xlsx,
                             _export_records_xlsx, _import_records_xlsx,
                             _latest_schema_version, _log_cell, _migrate_cli,
-                            _migration_files, _read_backup_manifest,
+                            _read_backup_manifest,
                             _restore_backup, _restore_preflight,
                             _restore_target, _schema_version, _sha256_file,
                             _take_backup, _verify_backup, run_migrations)
@@ -250,29 +258,37 @@ from server_archive import (BACKUP_EXCLUDED, BACKUP_KIND,
 # and window alike, was written against the bare names - and because five
 # of those names have to be live objects before `register_transactions.
 # bind()` and `server_sync.bind()` further down, each of which is handed
-# some of them. **`DEFAULT_LOOKUP_B64` did not go with it** (rule 11): the
+# some of them. (Since #319 neither is: both modules import the five from
+# `server_lookup` themselves.) **`DEFAULT_LOOKUP_B64` did not go with it** (rule 11): the
 # workbook stays embedded here with the two doors that update it, and
 # travels over `bind()`. The three `register_assets` names the moved code
 # reads are **not** on that list either - that module is imported from
 # there directly, the way `register_transactions.py` takes
 # `_asset_key_sql`. It draws nothing and opens nothing of its own, so this
-# import is safe at module level; bind() further down hands it the five
+# import is safe at module level; bind() further down hands it the four
 # names the moved code reads here.
 import server_lookup
 from server_lookup import (PROPOSAL_STATUSES, _AssetRefused,
-                           _IMPORT_ALIASES, _IMPORT_COLUMNS_MAX,
+                           _IMPORT_COLUMNS_MAX,
                            _IMPORT_FIELDS, _IMPORT_LABELS,
-                           _PROPOSAL_BATCH_MAX, _PROPOSAL_PENDING,
+                           _PROPOSAL_BATCH_MAX,
                            _asset_models, _check_import_mapping,
                            _check_swapped_columns, _decide_proposal,
                            _ensure_sample_lookup,
-                           _import_assets, _import_file_rows, _import_key,
+                           _import_assets, _import_file_rows,
                            _load_lookup_table, _load_proposals,
                            _lookup_asset_types, _lookup_xlsx_bytes,
                            _map_import_columns, _propose_asset,
                            _propose_batch, _replace_assets,
                            _seed_assets_if_empty, _validate_import_rows,
                            _xlsx_asset_rows)
+# The Mobile Session since #285: sign-in, the token check and every way a
+# session ends (ADR-0024). The `/mobile/v1/*` routes stay below and call
+# in, the shape #226 gave the `/clients*` routes. Imported flat as a module
+# because nothing outside this file reads a name out of it; bind() further down
+# hands it the five names it reads here. The Desktop Session is the same
+# module and the same table (ADR-0026).
+import server_mobile
 
 # pywin32 — optional; required only for Windows Service mode
 try:
@@ -316,15 +332,14 @@ def _make_server_tray_icon(online=None):
     """
     return ui_kit.app_icon(64, status={True: "online", False: "offline"}.get(online))
 
-APP_VERSION = "2.10.1"   # bump when releasing a new build; clients compare against this
+APP_VERSION = "2.13.2"   # bump when releasing a new build; clients compare against this
 
 app = Flask(__name__)
 CORS(app)
 
-if getattr(sys, 'frozen', False):
-    BASE_DIR = os.path.dirname(sys.executable)
-else:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# The script's own directory: nothing has built an AssetServer.exe since 061
+# (rule 12), so there is no frozen path to resolve from sys.executable.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Every one of these is beside the server and stays there. The database is
 # the exception: it is the only file here an admin may want on another drive,
@@ -408,7 +423,7 @@ def _load_server_cfg():
                # reason the two above do - this window may be the Service's
                # monitor front-end, opened by whoever is at the console.
                "theme": "system",
-               # Clear Old's threshold (#268), in days - `_client_sweep_loop`
+               # Clear Old's threshold (#268), in days - `_client_sweep_once`
                # re-reads this key every hour, so it belongs beside the other
                # settings a background job applies without a restart.
                "clear_age_threshold_days": server_clients.CLEAR_AGE_DEFAULT_DAYS}
@@ -1933,23 +1948,6 @@ _ASSET_INDEXES = (
 )
 
 
-def _asset_identity_clashes(c):
-    """[(column, one spelling, the other)] for identifiers naming two assets.
-
-    Empty is not an identifier, so two assets with no Serial Number are not a
-    collision - which is what the partial indexes below say in SQL, and what
-    lets an asset carry only one of the two (rule 5's shape).
-    """
-    found = []
-    for col in ("asset_number", "serial_number"):
-        found.extend(
-            (col, a, b) for a, b in c.execute(
-                "SELECT x.{0}, y.{0} FROM assets x JOIN assets y"
-                " ON x.id < y.id AND x.{0} = y.{0} COLLATE NOCASE"
-                " WHERE x.{0} <> '' ORDER BY x.id".format(col)).fetchall())
-    return found
-
-
 def _resolve_asset_identity(c):
     """Make each identifier name one asset. Returns (cleared, unresolved).
 
@@ -2080,7 +2078,7 @@ def init_db():
     # fresh database and an upgraded one identical without running migrate.
     if 'auto_approved' not in cols:
         c.execute("ALTER TABLE transactions ADD COLUMN auto_approved INTEGER DEFAULT 0")
-    # Where the answer came from (#282): desktop or auto,
+    # Where the answer came from (#282, ADR-0023): desktop, mobile or auto,
     # decided by the server from the route and never read from a body. NULL is
     # "decided before Origin existed" and is never guessed at; the one thing
     # an old row does say is auto_approved, which is what the backfill reads.
@@ -2177,6 +2175,32 @@ def init_db():
     )''')
     c.execute("CREATE INDEX IF NOT EXISTS idx_client_commands_pending"
               " ON client_commands (client_id, collected_at)")
+    # The Mobile Sessions an Engineer's phones hold (ADR-0024). Migration 018
+    # creates this too, the same both-ways pattern. The token is stored only
+    # as its hash; a session that ends is deleted, there being no revoked flag.
+    c.execute('''CREATE TABLE IF NOT EXISTS mobile_sessions (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        token_hash       TEXT    NOT NULL UNIQUE,
+        member_id        INTEGER NOT NULL,
+        phone_model      TEXT    DEFAULT '',
+        created_at       TEXT    NOT NULL,
+        last_used_at     TEXT    NOT NULL,
+        cert_fingerprint TEXT    DEFAULT '',
+        temporary        INTEGER DEFAULT 0
+    )''')
+    c.execute("CREATE INDEX IF NOT EXISTS idx_mobile_sessions_member"
+              " ON mobile_sessions (member_id)")
+    # Which kind of session a row is, and the Client a Desktop Session was
+    # issued at (ADR-0026). Migration 019 adds these too; a row from before
+    # them was a phone's, which is what the default says.
+    scols = [row[1] for row in
+             c.execute("PRAGMA table_info(mobile_sessions)").fetchall()]
+    if 'origin' not in scols:
+        c.execute("ALTER TABLE mobile_sessions ADD COLUMN origin TEXT"
+                  " DEFAULT 'mobile'")
+    if 'client_id' not in scols:
+        c.execute("ALTER TABLE mobile_sessions ADD COLUMN client_id TEXT"
+                  " DEFAULT ''")
     # The System Log - what was done, as opposed to what was moved. Migration
     # 007 creates this too, the same both-ways pattern as the tables above, and
     # the index is what the Server GUI's window filters and orders on and what
@@ -2353,6 +2377,10 @@ def init_db():
 DOOR_OPEN  = "open"    # no credential, on purpose; `why` says whose purpose
 DOOR_ADMIN = "admin"   # the admin password and nothing else (rule 7, rule 11)
 DOOR_OWN   = "own"     # the Engineer's own password (ADR-0009), admin over it
+DOOR_SIGNIN = "mobile_signin"  # a phone's sign-in: Own Password, never admin
+DOOR_MOBILE = "mobile"         # a Mobile Session's token (ADR-0024)
+DOOR_DESKTOP = "desktop"       # a Desktop Session's token (ADR-0026)
+DOOR_STOREKEEPER = "storekeeper"  # the Storekeeper Session's token (ADR-0027)
 
 # view function name -> (credential, why, optional). Nothing in this process
 # reads it, which is the honest thing to say about it: the gates read it, and
@@ -2363,8 +2391,8 @@ ROUTE_DOORS = {}
 def door(credential, why="", optional=False):
     """Declare which credential the route under this line asks for. #209.
 
-    `credential` is DOOR_OPEN, DOOR_ADMIN, DOOR_OWN,
-    or the name of a capability in CAPABILITY_REMOTE - the same string `_remote_admit` is
+    `credential` is DOOR_OPEN, DOOR_ADMIN, DOOR_OWN, DOOR_SIGNIN, DOOR_MOBILE,
+    DOOR_DESKTOP, DOOR_STOREKEEPER, or the name of a capability in CAPABILITY_REMOTE - the same string `_remote_admit` is
     passed, so a declaration and a call cannot name two different capabilities
     without the gate seeing it.
 
@@ -2374,11 +2402,14 @@ def door(credential, why="", optional=False):
     two routes that are open **until** a password is offered - `POST /members`'
     create-only path (ADR-0017) and `POST /transactions/cancel`'s Pending path
     (ADR-0002) - so neither the gate nor a reader takes them for a guarded
-    route with a hole in it.
+    route with a hole in it. No fixed door may be marked: DOOR_DESKTOP and
+    DOOR_STOREKEEPER were, while their routes served an open form beside the
+    session, until #298 and #303 removed it (ADR-0026, ADR-0027).
 
     It returns the function untouched. This registers a fact; it does not wrap.
     """
-    fixed = (DOOR_OPEN, DOOR_ADMIN, DOOR_OWN)
+    fixed = (DOOR_OPEN, DOOR_ADMIN, DOOR_OWN, DOOR_SIGNIN, DOOR_MOBILE,
+             DOOR_DESKTOP, DOOR_STOREKEEPER)
     if credential not in fixed and credential not in CAPABILITY_REMOTE:
         raise ValueError("Not a credential a route may ask for: %s"
                          % (credential,))
@@ -2511,6 +2542,12 @@ def health():
         # Add Engineer control rather than offering one the server will refuse,
         # and a client built before the key reads allowed, which is what it was.
         "storekeeper_can_add_engineer": _storekeeper_can_add_engineer(),
+        # Additive for the same reason (ADR-0027): this server issues a
+        # Storekeeper Session at POST /auth/session, so a Storekeeper may ask
+        # the Admin to open one. Kept since #303 refuses a Storekeeper with no
+        # token: a Storekeeper built before #303 asks for a session only
+        # where this is true.
+        "storekeeper_session": True,
         # Additive for the same reason (#198), and read on the tick that
         # already reads the switch above: what it buys the Storekeeper is
         # knowing that an auto-approved Transaction it has just recorded is
@@ -2686,10 +2723,50 @@ def _wants_cancelled():
 
 
 @app.route('/transactions', methods=['GET'])
-@door(DOOR_OPEN, why="ADR-0002 - the clients have no identity to "
-                     "authenticate the read with either")
+@door("manage_records", optional=True)
 def get_transactions():
+    """Transactions, newest first, answered by credential (ADR-0027).
+
+    A Storekeeper Session reads every row. A Desktop Session reads its own
+    Engineer's, or every row where their Access Profile grants
+    `view_all_history`; without it a `member=` naming someone else is
+    `not_permitted` (403). The admin password or the `manage_records`
+    Capability Password, in a JSON body over HTTPS, reads every row. No
+    credential at all is `session_required` (401): the open form went with
+    #303 for the Storekeeper and #298 for the Notifier.
+
+    A token that is sent is checked before anything else, and a bad one is
+    `session_required` too.
+    """
     member  = request.args.get('member', '')
+    token = _bearer()
+    if token:
+        session, _payload, _status = server_mobile.authenticate(
+            token, origin=("storekeeper", "desktop"))
+        if session is None:
+            return _session_required()
+        if session["origin"] == "desktop":
+            row = _member_row_by_id(session["member_id"])
+            if "view_all_history" not in _member_permissions(row):
+                mine = session["name"].casefold()
+                if member and (
+                        member.casefold() != mine
+                        and (_former_member_name(member) or "").casefold()
+                        != mine):
+                    return jsonify({"error": "You may read only your own "
+                                             "history.",
+                                    "code": "not_permitted"}), 403
+                member = session["name"]
+    else:
+        body = request.get_json(silent=True)
+        password = body.get("password") if isinstance(body, dict) else None
+        if password:
+            _who, refusal, status = _remote_authorise(
+                "manage_records", password, address=_client_addr())
+            if refusal:
+                return jsonify(refusal), status
+        else:
+            return _session_required("Log on to read the history.")
     clauses, params = [], []
     if not _wants_cancelled():
         clauses.append('cancelled=0')
@@ -2752,19 +2829,82 @@ _TXN_NAME_MAX = 120
 
 
 @app.route('/transactions', methods=['POST'])
-@door(DOOR_OPEN, why="ADR-0002 - the transaction endpoints are open, and "
-                     "the Lookup Sheet is what stands in front of this one")
+@door(DOOR_STOREKEEPER)
 def create_transaction():
-    # No timestamp is read from the body. This endpoint is unauthenticated
-    # (ADR-0002) and a caller who could set the timestamp could rewrite
-    # history; backdating belongs to the Server GUI, behind the admin password.
-    payload, status = _create_transaction(request.json or {})
+    """Record one Transaction. A Storekeeper Session is required (ADR-0027,
+    #303)."""
+    _session, refusal = _storekeeper_gate()
+    if refusal:
+        return refusal
+    # No timestamp is read from the body. A caller who could set the
+    # timestamp could rewrite history (ADR-0002); backdating belongs to the
+    # Server GUI, behind the admin password.
+    payload, status = _create_transaction(request.get_json(silent=True) or {})
     return jsonify(payload), status
 
+def _bearer():
+    """The token in `Authorization: Bearer <token>`, or ""."""
+    auth = request.headers.get("Authorization", "")
+    return auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+
+
+def _session_required(error="Log on again to answer as yourself."):
+    return jsonify({"error": error, "code": "session_required"}), 401
+
+
+def _storekeeper_gate():
+    """`_desktop_gate` for the Storekeeper's routes: (session, None) for a
+    Storekeeper Session, else (None, refusal). ADR-0027.
+
+    No token is refused as an unknown one is: the open form went with #303,
+    every Storekeeper in the field sending its session by then. A Desktop or
+    Mobile Session's token is refused too: a token of each origin opens only
+    its own routes.
+    """
+    token = _bearer()
+    session = None
+    if token:
+        session, _payload, _status = server_mobile.authenticate(
+            token, origin="storekeeper")
+    if session is None:
+        return None, _session_required(
+            "Admin required: the Admin must open a Storekeeper Session on "
+            "this machine.")
+    return session, None
+
+
+def _desktop_gate():
+    """(session, None) for a Desktop Session, else (None, refusal). ADR-0026.
+
+    No token is refused with `session_required`, as a bad one - unknown,
+    ended, or a phone's - is: the open form went with #298, every Notifier in
+    the field sending its session by then. `session_required` is what lets a
+    Notifier tell "log on again" from "answered".
+    """
+    token = _bearer()
+    if not token:
+        return None, _session_required("Log on to answer as yourself.")
+    session, _payload, _status = server_mobile.authenticate(
+        token, origin="desktop")
+    if session is None:
+        return None, _session_required()
+    return session, None
+
+
 @app.route('/pending/<path:member>')
-@door(DOOR_OPEN, why="ADR-0002 - the Notifier asks what is waiting for "
-                     "the Engineer it was installed for")
+@door(DOOR_DESKTOP)
 def get_pending(member):
+    """The Engineer's Pending Transactions - only the session Engineer's:
+    another name is `session_required` (401), and a spelling a Rename has
+    since replaced still counts as theirs."""
+    session, refusal = _desktop_gate()
+    if refusal:
+        return refusal
+    mine = session["name"].casefold()
+    if (member.casefold() != mine
+            and (_former_member_name(member) or "").casefold() != mine):
+        return _session_required()
+    member = session["name"]
     rows = _pending_rows(member)
     if not rows:
         # A Notifier still polling under a name that has since been corrected.
@@ -2794,11 +2934,11 @@ def _txn_engineer(conn, trans_id):
 def _decide_transaction(trans_id, verdict, origin, reason="", actor=""):
     """Confirm or reject one Pending Transaction. (payload, status).
 
-    The one writer of an answer, so the desktop routes cannot record the
-    same act differently (#286): `verdict` is "confirmed" or "rejected",
-    `origin` is the route's own fact ("desktop", #282) and `actor` the
-    System Log's name for who answered - empty where the caller is
-    unauthenticated and the address is all there is.
+    The one writer of an answer, so the desktop routes and the Mobile
+    Notifier's cannot record the same act differently (#286): `verdict` is
+    "confirmed" or "rejected", `origin` is the route's own fact ("desktop" or
+    "mobile", #282) and `actor` the System Log's name for who answered - empty
+    where the caller is unauthenticated and the address is all there is.
     """
     rejecting = verdict == "rejected"
     conn = get_db()
@@ -2838,7 +2978,7 @@ def _decide_transaction(trans_id, verdict, origin, reason="", actor=""):
                 "code": "not_pending"}, 409
     # A desktop caller is unauthenticated (ADR-0002), so the address is the
     # only fact about who this actually was - which is exactly why it is
-    # recorded.
+    # recorded, on a mobile one as well.
     data = {"origin": origin, "engineer": engineer}
     if rejecting:
         _log_event("transaction.rejected",
@@ -2852,9 +2992,16 @@ def _decide_transaction(trans_id, verdict, origin, reason="", actor=""):
 
 
 @app.route('/confirm/<int:trans_id>', methods=['POST'])
-@door(DOOR_OPEN, why="ADR-0002 - a Notifier has no credential to confirm "
-                     "with, and giving it one would ship the secret")
+@door(DOOR_DESKTOP)
 def confirm_transaction(trans_id):
+    """Confirm a Pending Transaction. The actor is the session Engineer, and
+    another Engineer's Transaction is `not_found` (404) as on `/mobile/v1`.
+    A Desktop Session is required (ADR-0026, #298)."""
+    session, refusal = _desktop_gate()
+    if refusal:
+        return refusal
+    if not server_mobile.owns(session, trans_id):
+        return jsonify(server_mobile.NOT_FOUND[0]), server_mobile.NOT_FOUND[1]
     # Only a Pending Transaction may be confirmed, which is the same shape
     # GET /pending/<member> already filters on. Without it the popup queue
     # produces the failure on its own: a Transaction is queued, the Storekeeper
@@ -2863,21 +3010,45 @@ def confirm_transaction(trans_id):
     # the row no longer records when it was retracted. Against a Rejected row it
     # is worse than untidy: /stats counts Confirmed as confirmed=1 AND
     # cancelled=0, so a rejected-then-confirmed row inflates that tile.
-    payload, status = _decide_transaction(trans_id, "confirmed", "desktop")
+    payload, status = _decide_transaction(
+        trans_id, "confirmed", "desktop",
+        actor=session["name"])
     return jsonify(payload), status
 
 @app.route('/reject/<int:trans_id>', methods=['POST'])
-@door(DOOR_OPEN, why="ADR-0002, as POST /confirm/<id> beside it")
+@door(DOOR_DESKTOP)
 def reject_transaction(trans_id):
-    data = request.json or {}
-    payload, status = _decide_transaction(trans_id, "rejected", "desktop",
-                                          reason=data.get('reason'))
+    """Reject a Pending Transaction, as `POST /confirm/<id>` beside it."""
+    session, refusal = _desktop_gate()
+    if refusal:
+        return refusal
+    if not server_mobile.owns(session, trans_id):
+        return jsonify(server_mobile.NOT_FOUND[0]), server_mobile.NOT_FOUND[1]
+    data = request.get_json(silent=True) or {}
+    payload, status = _decide_transaction(
+        trans_id, "rejected", "desktop", reason=data.get('reason'),
+        actor=session["name"])
     return jsonify(payload), status
 
 @app.route('/stats')
-@door(DOOR_OPEN, why="four counts over the table GET /transactions "
-                     "already answers in full (ADR-0002)")
+@door(DOOR_STOREKEEPER)
 def get_stats():
+    _session, refusal = _storekeeper_gate()
+    if refusal:
+        return refusal
+    return jsonify(_stats_counts())
+
+
+def _stats_counts():
+    """The four counts `GET /stats` answers with, read straight off the database.
+
+    One function for both readers (#344): the route above, behind the
+    Storekeeper Session since #303, and the Server GUI's Overview tiles,
+    which read them here rather than over the wire - the console's loopback
+    probe carries no credential and must not (tools/server_checks/tls.py), so
+    asking `/stats` for them got a 401 on every tick and the window read a
+    healthy server as NOT RESPONDING.
+    """
     conn      = get_db()
     total     = conn.execute('SELECT COUNT(*) FROM transactions').fetchone()[0]
     pending   = conn.execute('SELECT COUNT(*) FROM transactions '
@@ -2901,16 +3072,19 @@ def get_stats():
         % _asset_key_sql()
     ).fetchone()[0]
     conn.close()
-    return jsonify({"total": total, "pending": pending, "confirmed": confirmed, "out_now": out_now})
+    return {"total": total, "pending": pending, "confirmed": confirmed, "out_now": out_now}
 
 @app.route('/export')
-@door(DOOR_OPEN, why="the Storekeeper's Excel export, over the table "
-                     "GET /transactions already answers (ADR-0002)")
+@door(DOOR_STOREKEEPER)
 def export_all():
     """Full table as JSON. Cancelled Transactions are left out unless the caller
     passes include_cancelled - see _wants_cancelled. The default shape is
     unchanged, which is what lets an un-updated Storekeeper keep working.
+    A Storekeeper Session is required (ADR-0027, #303).
     """
+    _session, refusal = _storekeeper_gate()
+    if refusal:
+        return refusal
     where = '' if _wants_cancelled() else ' WHERE cancelled=0'
     conn  = get_db()
     rows  = conn.execute(
@@ -3046,6 +3220,12 @@ def _set_member_password(name, new_password, admin_password,
         conn.commit()
     finally:
         conn.close()
+    # A password somebody else chose, or none at all, is not what a phone
+    # signed in with (ADR-0024).
+    server_mobile.end_sessions(
+        row["id"], name, "an Admin set a Temporary Own Password" if new
+        else "an Admin cleared the Own Password",
+        actor=authorised_as or "Admin")
     # Through the one helper POST /members and the console share, so the log
     # cannot say one thing about a password set over the wire and another about
     # the same password set at this window.
@@ -3238,7 +3418,7 @@ def add_member():
     The rules themselves live in `_save_member`, where the Server GUI's Manage
     Users window reaches them too.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who = None
     if 'password' in data:
         who, refusal, status = _member_door(data)
@@ -3268,7 +3448,7 @@ def delete_member():
     credential of any kind on it, where this takes an Own Password down with
     the row.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _member_door(data)
     if refusal:
         return jsonify(refusal), status
@@ -3298,7 +3478,7 @@ def rename_member():
     Keyed on the id rather than the name, because the name is the thing being
     changed (ADR-0016).
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _member_door(data)
     if refusal:
         return jsonify(refusal), status
@@ -3372,7 +3552,7 @@ def cancel_transaction():
     an attempt at a credential with an empty password and is refused as wrong,
     not treated as absent.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     try:
         tid = int(data.get('id'))
     except (TypeError, ValueError):
@@ -3455,6 +3635,10 @@ def _modify_detail(tid, row, new):
     how many did not fit. The one call site turns the last two into
     `_log_event`'s `data`, so `_log_diff` reads them back structurally instead
     of re-parsing the first.
+
+    **A fourth value since #308**: every field that moved, uncut - the
+    `changed` list `_modify_transaction` answers with, which has to name a
+    column whether or not the line had room for it.
     """
     def show(v):
         s = "" if v is None else str(v)
@@ -3467,7 +3651,7 @@ def _modify_detail(tid, row, new):
 
     fields = [k for k in _MODIFY_COLS if str(row[k] or "") != str(new[k] or "")]
     if not fields:
-        return "#%d  no field changed" % tid, [], 0
+        return "#%d  no field changed" % tid, [], 0, []
 
     parts = [f"{k}: {show(row[k])} -> {show(new[k])}" for k in fields]
     head, kept, used = "#%d  " % tid, [], 0
@@ -3487,7 +3671,7 @@ def _modify_detail(tid, row, new):
     line = head + ";  ".join(kept)
     line += "  (+%d more not shown)" % dropped if dropped else ""
     changes = [(k, trimmed(row[k]), trimmed(new[k])) for k in fields[:n_kept]]
-    return line, changes, dropped
+    return line, changes, dropped, fields
 
 
 @app.route('/transactions/delete', methods=['POST'])
@@ -3502,7 +3686,7 @@ def delete_transactions():
     that the act happened, and it named `Admin` whoever had asked for it until
     R1. It says which credential now.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "manage_records", data.get('password', ''),
         address=_client_addr())
@@ -3550,7 +3734,7 @@ def modify_transaction():
     `POST /transactions/cancel`: undoing a mis-scan has to be as quick as
     making one, and editing somebody else's record is not that.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "manage_records", data.get('password', ''),
         address=_client_addr())
@@ -3589,7 +3773,7 @@ def import_records():
     overwrite by id would let a caller rewrite a Transaction still in the
     table.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "import_archive", data.get('password', ''),
         address=_client_addr())
@@ -3622,7 +3806,7 @@ def client_checkin():
     # answerable with nothing attached, and the queue is handed back in the
     # response body, which a GET of a heartbeat has nowhere to put. See
     # ADR-0005.
-    payload, status = _record_checkin(request.json or {},
+    payload, status = _record_checkin(request.get_json(silent=True) or {},
                                       _client_addr())
     return jsonify(payload), status
 
@@ -3653,7 +3837,7 @@ def list_clients():
     push at all - both public (`GET /cert` serves the first to anybody), and
     the **key** beside them is served from nowhere (rule 1).
     """
-    data = request.json if request.is_json else {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_settings", (data or {}).get('password', ''),
         address=_client_addr())
@@ -3707,7 +3891,7 @@ def queue_client_command():
     (400), plus whatever `_queue_command` itself refuses - `bad_command` (400),
     `unknown_client` (404), `already_queued` (409).
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_settings", data.get('password', ''),
         address=_client_addr())
@@ -3742,7 +3926,7 @@ def push_staged_cert():
     Refused with `insecure` (403), `bad_password` (401) or `no_staged_cert`
     (409).
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_settings", data.get('password', ''),
         address=_client_addr())
@@ -3787,7 +3971,7 @@ def clear_client_registry():
     (400, a threshold under `CLEAR_AGE_MIN_DAYS`, or a `threshold` string
     `_parse_age_threshold` cannot read).
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_settings", data.get('password', ''),
         address=_client_addr())
@@ -3811,7 +3995,9 @@ def clear_client_registry():
 # object by the time that block runs. Neither of the three names it hands
 # over sits below this line - `get_db` is a long way above it and
 # `_notify_of` came off `server_mail`'s flat import at the top of the file -
-# so there is nothing keeping this call down here with them.
+# so there is nothing keeping this call down here with them. Since #319 only
+# `server_gui` is still handed `_log_event`; `server_cert`, the registers and
+# the other modules import it from `server_log` themselves.
 #
 # `db_path` is handed over as a **reader** rather than as the path, for the
 # reason `server_sync.bind()` takes it that way: `DB_PATH` is resolved once
@@ -3836,9 +4022,7 @@ server_archive.bind(
     lookup_path=LOOKUP_PATH,
     db_path=lambda: DB_PATH,
     get_db=get_db,
-    log_event=_log_event,
-    maintenance=_maintenance,
-    event_phrase=event_phrase)
+    maintenance=_maintenance)
 # The asset lookup's write path and the proposals since #229. Five names,
 # and nothing orders this call against the others: what
 # `register_transactions.bind()` and `server_sync.bind()` are handed out of
@@ -3849,8 +4033,7 @@ server_lookup.bind(
     asset_types=ASSET_TYPES,
     default_lookup_b64=DEFAULT_LOOKUP_B64,
     lookup_path=LOOKUP_PATH,
-    get_db=get_db,
-    log_event=_log_event)
+    get_db=get_db)
 
 
 # Everything server_cert reads out of this module, handed over once. It sits
@@ -3861,7 +4044,9 @@ server_lookup.bind(
 # sets back flat at the top, so they are the same objects those modules hold
 # and this call's shape did not change with their source. Nothing calls into
 # server_cert before a request or a window does, both of which are long after
-# import.
+# import. Since #319 the four readers, `_iis_host` and `_log_event` are off
+# this call: server_cert.py imports them from server_clients, server_iis and
+# server_log itself, leaving the eight names that are this file's own.
 server_cert.bind(
     base_dir=BASE_DIR,
     ssl_cert_path=SSL_CERT_PATH,
@@ -3870,12 +4055,6 @@ server_cert.bind(
     ssl_key_next_path=SSL_KEY_NEXT_PATH,
     cert_rollback_dir=CERT_ROLLBACK_DIR,
     admin_password_ok=_admin_password_ok,
-    client_rows=_client_rows,
-    command_rows=_command_rows,
-    command_status=_command_status,
-    iis_host=_iis_host,
-    log_event=_log_event,
-    queue_command=_queue_command,
     save_server_cfg=_save_server_cfg)
 
 # The same hand-over for the Assets register, and here for the same reason:
@@ -3883,19 +4062,20 @@ server_cert.bind(
 # `_log_event` does, since #227 - it is `server_log.py`'s now and comes off
 # the flat import at the top - and this call is below `server_log.bind()` so
 # that the writer it hands over is a bound one. Nothing in that module runs
-# before a request or a window calls into it.
-register_assets.bind(get_db=get_db, log_event=_log_event)
+# before a request or a window calls into it. Since #319 `_log_event` is no
+# longer handed over: the register imports it from `server_log` itself.
+register_assets.bind(get_db=get_db)
 
 # And the same hand-over for the Transactions register. Thirteen rather than
 # two, and here for the same reason: every name on the list but `_log_event`
 # is defined above this line and none of those exists yet at the import.
 # `_asset_key_sql` is not on it - that one the module takes from
 # `register_assets` itself, which is the whole reason this ticket waited for
-# that one.
+# that one. Eleven since #319, which moved `_log_event` and
+# `_load_lookup_table` off it the same way: imported from `server_log` and
+# `server_lookup` there.
 register_transactions.bind(
     get_db=get_db,
-    log_event=_log_event,
-    load_lookup_table=_load_lookup_table,
     storekeeper_name=_storekeeper_name,
     storekeeper_actor=_storekeeper_actor,
     admin_password_ok=_admin_password_ok,
@@ -3907,15 +4087,27 @@ register_transactions.bind(
     modifiable=MODIFIABLE,
     modify_cols=_MODIFY_COLS)
 
+# The Mobile Session module since #285, above the Engineers register because
+# that one is handed `server_mobile.end_sessions`. Five names since #319:
+# `_member_row` and `_log_event` it imports from `register_engineers` and
+# `server_log` itself, which is the direction of that pair that can be a
+# plain import - `end_sessions` stays the bound one below.
+server_mobile.bind(
+    get_db=get_db,
+    hash_password=hash_password,
+    password_matches=password_matches,
+    admin_password_ok=_admin_password_ok,
+    password_min=PASSWORD_MIN)
 
-# And the same hand-over for the Engineers register. Ten, and here for the
+# And the same hand-over for the Engineers register. Eleven, and here for the
 # reason the two above are here: every name on the list but `_log_event` is
 # defined above this line and none of those exists yet at the import. `_KEEP`
 # is not on it - that one goes the other way, and is imported from the module
-# rather than handed to it.
+# rather than handed to it. Ten since #319, `_log_event` being imported from
+# `server_log` there.
 register_engineers.bind(
+    end_mobile_sessions=server_mobile.end_sessions,
     get_db=get_db,
-    log_event=_log_event,
     admin_password_ok=_admin_password_ok,
     member_permissions=_member_permissions,
     set_member_password=_set_member_password,
@@ -3951,7 +4143,7 @@ def client_log():
     # whole statement about itself and the response is a command queue, while
     # this is a batch of somebody else's history and a Client with nothing to
     # say must not have to check in to say it.
-    payload, status = _record_log(request.json or {}, _client_addr())
+    payload, status = _record_log(request.get_json(silent=True) or {}, _client_addr())
     return jsonify(payload), status
 
 
@@ -4048,20 +4240,17 @@ def _secret_get(path):
 # exists is the one real failure mode of this pattern. Nothing in that module
 # runs before a request, a window or a log write reaches it.
 server_mail.bind(
-    log_levels=LOG_LEVELS,
     smtp_secret_path=SMTP_SECRET_PATH,
     load_server_cfg=_load_server_cfg,
-    log_event=_log_event,
     save_server_cfg=_save_server_cfg,
     secret_get=_secret_get,
     secret_set=_secret_set,
-    validate_port=_validate_port,
-    event_sentence=event_sentence)
+    validate_port=_validate_port)
 
 
 # Everything server_sync reads out of this module, handed over once. It
 # sits here beside the call above and for that call's reason: `_secret_set`
-# and `_secret_get` are two of the fifteen and are defined just above,
+# and `_secret_get` are two of the seven and are defined just above,
 # below the block that binds the three registers. Nothing in that module
 # runs before a window, a background tick or a log write reaches it.
 #
@@ -4072,17 +4261,9 @@ server_mail.bind(
 # is about, one step along.
 server_sync.bind(
     app_version=APP_VERSION,
-    check_import_mapping=_check_import_mapping,
     db_path=lambda: DB_PATH,
     get_db=get_db,
-    import_fields=_IMPORT_FIELDS,
-    import_labels=_IMPORT_LABELS,
-    load_assets=_load_assets,
     load_server_cfg=_load_server_cfg,
-    log_db_timeout=_LOG_DB_TIMEOUT,
-    log_event=_log_event,
-    map_import_columns=_map_import_columns,
-    save_asset=_save_asset,
     secret_get=_secret_get,
     secret_set=_secret_set,
     sync_secret_path=SYNC_SECRET_PATH)
@@ -4171,7 +4352,7 @@ def lookup_upload():
     land: the table, in one transaction, rather than a workbook written over
     the old one.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     if not _admin_password_ok(data.get('password', '')):
         return jsonify({"error": "Wrong admin password"}), 401
     file_b64 = data.get('file_data', '')
@@ -4232,7 +4413,7 @@ def propose_asset():
     Refused additionally with `no_rows` (400), `too_many` (400, naming the
     count and the bound) and `bad_rows` (409).
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     if isinstance(data.get('rows'), list):
         try:
             ids, stamp = _propose_batch(
@@ -4288,7 +4469,7 @@ def preview_import():
     (`bad_mapping`, 400) rather than validated against, and a file longer than
     one batch is refused with the count (`too_many`, 400).
     """
-    data    = request.json or {}
+    data    = request.get_json(silent=True) or {}
     headers = [str(h if h is not None else "")
                for h in (data.get('headers') or [])][:_IMPORT_COLUMNS_MAX]
     rows    = data.get('rows')
@@ -4384,7 +4565,7 @@ def decide_asset_proposal():
     `no_proposal` (404), `already_decided` (409), plus whatever `_save_asset`
     itself refuses an approval with - `duplicate_identifier` (409) above all.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_settings", data.get('password', ''),
         address=_client_addr())
@@ -4427,10 +4608,10 @@ def decide_asset_proposal():
 @app.route('/admin/verify', methods=['POST'])
 @door(DOOR_ADMIN)
 def admin_verify():
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     if _admin_password_ok(data.get('password', '')):
         return jsonify({"valid": True})
-    return jsonify({"valid": False}), 401
+    return jsonify({"valid": False, "code": "bad_password"}), 401
 
 @app.route('/auth/verify', methods=['POST'])
 @door(DOOR_OWN)
@@ -4452,7 +4633,7 @@ def auth_verify():
     just typed something - so the client forces a replacement only on the
     Engineer's own path. Additive, like every other key here.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     name = (data.get('name', '') or '').strip()
     pw   = data.get('password', '') or ''
 
@@ -4476,7 +4657,7 @@ def auth_verify():
         _log_event("auth.refused",
                    "an Own Password was wrong for %s" % (name or "(no name)"),
                    level="warn", address=_client_addr())
-        return jsonify({"valid": False}), 401
+        return jsonify({"valid": False, "code": "bad_password"}), 401
     # The one place an Own Password is checked and then kept, so the one place
     # an upgrade is worth making: /auth/change_password checks one too, but
     # replaces it in the same request, so rehashing what it is about to
@@ -4545,10 +4726,17 @@ def auth_change_password():
     against *that* Engineer's row - one Engineer's password does not open
     another's - and only the admin password opens every row, as it always has.
     """
-    data    = request.json or {}
+    data    = request.get_json(silent=True) or {}
     name    = (data.get('name', '') or '').strip()
     current = data.get('current_password', '') or ''
     new_pw  = data.get('new_password', '') or ''
+    # Read before anything ends it: the replacement below ends every session
+    # this Engineer holds, and an Engineer replacing their own from the
+    # desktop is handed this Client's back new rather than logged off by
+    # their own act (ADR-0026). Not a credential here - a bad token or none
+    # changes nothing about what this route accepts.
+    held, _payload, _status = server_mobile.authenticate(_bearer(),
+                                                         origin="desktop")
     if not name:
         return jsonify({"error": "Name required", "code": "no_name"}), 400
     row = _member_row(name)
@@ -4598,19 +4786,275 @@ def auth_change_password():
                    address=_client_addr())
     finally:
         conn.close()
-    return jsonify({"status": "ok", "name": name,
-                    "must_change_password": not own})
+    server_mobile.end_sessions(
+        row["id"], name, "their Own Password was replaced" if own
+        else "an Admin replaced their Own Password",
+        actor=name if own else "Admin", address=_client_addr())
+    out = {"status": "ok", "name": name, "must_change_password": not own}
+    if own and held is not None and held["member_id"] == row["id"]:
+        out["token"] = server_mobile.renew(held)
+    return jsonify(out)
 
+
+@app.route('/auth/session', methods=['POST'])
+@door(DOOR_OWN)
+def auth_session():
+    """Log an Engineer on at a desktop Notifier: a Desktop Session (ADR-0026).
+    Or, with `storekeeper: true`, open the Storekeeper Session (ADR-0027).
+
+    Request `name`, `password` (their Own Password or the admin password) and
+    `client_id`. Answers 200 `token` (shown once), `member` (the Engineer's
+    current spelling) and `member_id`. Refused with a `code`: `bad_password`
+    (401), `must_change_password` (403: replace the Temporary Own Password
+    through `POST /auth/change_password` and ask again with the new one), or
+    `locked` (429, with `retry_after`) - the phone's lock-out, which the admin
+    password is never held to. Never issued to a request carrying no
+    credential.
+
+    The Storekeeper branch takes `password` (the admin password and nothing
+    else) and `client_id`, and answers 200 `token`; anything else is
+    `bad_password` (401). Opening one ends the one before it.
+    """
+    data = request.get_json(silent=True)
+    if isinstance(data, dict) and data.get("storekeeper") is True:
+        payload, status = server_mobile.storekeeper_login(
+            _mobile_text(data, "password"),
+            client_id=_mobile_text(data, "client_id"), address=_client_addr())
+        return jsonify(payload), status
+    payload, status = server_mobile.desktop_login(
+        _mobile_text(data, "name"), _mobile_text(data, "password"),
+        client_id=_mobile_text(data, "client_id"), address=_client_addr())
+    return jsonify(payload), status
+
+
+@app.route('/auth/logout', methods=['POST'])
+@door(DOOR_DESKTOP)
+def auth_logout():
+    """End the Desktop Session this token opens. No body. Answers 200
+    `status` ("ok"); no token or a bad one is `session_required` (401)."""
+    session, refusal = _desktop_gate()
+    if refusal:
+        return refusal
+    if session is None:
+        return _session_required()
+    payload, status = server_mobile.logout(session, address=_client_addr())
+    return jsonify(payload), status
+
+
+# The Mobile Notifier's routes (#285, ADR-0023, ADR-0024). **Every field name
+# here is a frozen contract**: a phone is never updated by this server, so a
+# route under /mobile/v1 may gain a response field and may never rename or
+# remove one, change a type, or start requiring a request field it did not
+# (tools/server_checks/mobile.py pins each). What a route owns is the transport
+# rule and where the token is read from; server_mobile.py owns what it means.
+_MOBILE_INSECURE = {"error": "This action is only accepted over HTTPS.",
+                    "code": "insecure"}
+
+
+def _mobile_text(body, key):
+    """A request field as text, or "" where it is missing or not text."""
+    v = body.get(key) if isinstance(body, dict) else None
+    return v if isinstance(v, str) else ""
+
+
+def _mobile_gate(temporary_ok=False):
+    """(session, None) for a token that opens this route, else (None, answer).
+
+    Over HTTPS only, and before the token is examined: a token is replayed on
+    every call, which is the capability password's reason (R1). The token is
+    read from `Authorization: Bearer <token>`; `X-Cert-Fingerprint` is the
+    certificate the phone says it verified against, optional, and recorded for
+    Manage Users.
+    """
+    if not _remote_tls_ok():
+        return None, (jsonify(_MOBILE_INSECURE), 403)
+    session, payload, status = server_mobile.authenticate(
+        _bearer(), temporary_ok,
+        cert_fingerprint=request.headers.get("X-Cert-Fingerprint", ""))
+    if session is None:
+        return None, (jsonify(payload), status)
+    return session, None
+
+
+@app.route('/mobile/v1/login', methods=['POST'])
+@door(DOOR_SIGNIN)
+def mobile_login():
+    """Sign an Engineer in on a phone: name and Own Password, over HTTPS.
+
+    Request `name`, `password`, and optionally `phone_model` and
+    `cert_fingerprint` (all strings). Answers 200 `token` (string, shown once),
+    `member_id` (int), `name` (string, the Engineer's current spelling),
+    `must_change_password` (bool: true means the session opens only
+    `POST /mobile/v1/password`) and `expires_in` (int, seconds from last use).
+    Refused with a `code`: `insecure` (403), `bad_password` (401),
+    `no_password` (409: the Engineer has no Own Password), `locked` (429, with
+    `retry_after` in seconds).
+    """
+    if not _remote_tls_ok():
+        return jsonify(_MOBILE_INSECURE), 403
+    data = request.get_json(silent=True)
+    payload, status = server_mobile.login(
+        _mobile_text(data, "name"), _mobile_text(data, "password"),
+        phone_model=_mobile_text(data, "phone_model"),
+        cert_fingerprint=_mobile_text(data, "cert_fingerprint"),
+        address=_client_addr())
+    return jsonify(payload), status
+
+
+@app.route('/mobile/v1/logout', methods=['POST'])
+@door(DOOR_MOBILE)
+def mobile_logout():
+    """End the session this token opens. A Temporary session may call it.
+
+    No request fields. Answers 200 `status` ("ok"). Refused `insecure` (403)
+    or `no_session` (401).
+    """
+    session, refusal = _mobile_gate(temporary_ok=True)
+    if refusal:
+        return refusal
+    payload, status = server_mobile.logout(session, address=_client_addr())
+    return jsonify(payload), status
+
+
+@app.route('/mobile/v1/password', methods=['POST'])
+@door(DOOR_MOBILE)
+def mobile_password():
+    """An Engineer replaces their own Own Password. The one route a Temporary
+    session may call, and it ends every session the Engineer holds.
+
+    Request `current_password` and `new_password` (strings). Answers 200
+    `status` ("ok"); the phone signs in again with the new password. Refused
+    with a `code`: `insecure` (403), `no_session` (401), `bad_password` (401),
+    `locked` (429, with `retry_after`) or `too_short` (400).
+    """
+    session, refusal = _mobile_gate(temporary_ok=True)
+    if refusal:
+        return refusal
+    data = request.get_json(silent=True)
+    payload, status = server_mobile.change_password(
+        session, _mobile_text(data, "current_password"),
+        _mobile_text(data, "new_password"), address=_client_addr())
+    return jsonify(payload), status
+
+
+def _mobile_json(payload, status=200):
+    """A mobile answer with its keys in the order the route wrote them.
+
+    `jsonify` sorts keys, which would put `asset_number` after `asset_type`
+    and `id`; Asset Number and Serial Number come first on every row (rules
+    3-4), on the wire as in every table.
+    """
+    return (app.response_class(json.dumps(payload) + "\n",
+                               mimetype="application/json"), status)
+
+
+@app.route('/mobile/v1/pending', methods=['GET'])
+@door(DOOR_MOBILE)
+def mobile_pending():
+    """The session Engineer's Pending Transactions, oldest first.
+
+    Answers 200 `transactions`, a list of rows (see `GET /mobile/v1/history`
+    for the row). Refused `insecure` (403), `no_session` (401) or
+    `password_change_required` (403).
+    """
+    session, refusal = _mobile_gate()
+    if refusal:
+        return refusal
+    return _mobile_json(*server_mobile.pending(session))
+
+
+@app.route('/mobile/v1/confirm/<int:trans_id>', methods=['POST'])
+@door(DOOR_MOBILE)
+def mobile_confirm(trans_id):
+    """Confirm one of the session Engineer's Pending Transactions. No body.
+
+    Answers 200 `status` ("confirmed"). Refused `not_found` (404: absent, or
+    another Engineer's - the two are not told apart), `not_pending` (409), or
+    as `GET /mobile/v1/pending`. Origin `mobile`.
+    """
+    session, refusal = _mobile_gate()
+    if refusal:
+        return refusal
+    if not server_mobile.owns(session, trans_id):
+        return _mobile_json(*server_mobile.NOT_FOUND)
+    payload, status = _decide_transaction(
+        trans_id, "confirmed", "mobile", actor=session["name"])
+    return _mobile_json(payload, status)
+
+
+@app.route('/mobile/v1/reject/<int:trans_id>', methods=['POST'])
+@door(DOOR_MOBILE)
+def mobile_reject(trans_id):
+    """Reject one of the session Engineer's Pending Transactions.
+
+    Request `reason` (string, required, cut at 500 characters as the desktop
+    cuts it). Answers 200 `status` ("rejected"). Refused `reason_required`
+    (400), and as `POST /mobile/v1/confirm/<id>`. Origin `mobile`.
+    """
+    session, refusal = _mobile_gate()
+    if refusal:
+        return refusal
+    reason = _mobile_text(request.get_json(silent=True), "reason").strip()
+    if not reason:
+        return _mobile_json({"error": "Say why it is rejected.",
+                             "code": "reason_required"}, 400)
+    if not server_mobile.owns(session, trans_id):
+        return _mobile_json(*server_mobile.NOT_FOUND)
+    payload, status = _decide_transaction(
+        trans_id, "rejected", "mobile", reason=reason, actor=session["name"])
+    return _mobile_json(payload, status)
+
+
+@app.route('/mobile/v1/history', methods=['GET'])
+@door(DOOR_MOBILE)
+def mobile_history():
+    """The session Engineer's own Transactions of the last 90 days.
+
+    Query `state` (optional: pending, confirmed, rejected or cancelled) and
+    `page` (optional, from 1; 50 to a page, newest first). Answers 200
+    `transactions`, `page`, `per_page`, `total` (all the rows the filter
+    matches, ints) and `has_more` (bool). A row is `asset_number`,
+    `serial_number`, `id` (int), `asset_type`, `asset_model`, `direction`,
+    `timestamp`, `state`, `decided_at`, `reason`, `origin`, `notes` and
+    `storekeeper`, all strings but the id, every one always present. Refused
+    `bad_state` (400), and as `GET /mobile/v1/pending`.
+    """
+    session, refusal = _mobile_gate()
+    if refusal:
+        return refusal
+    try:
+        page = int(request.args.get("page", "1"))
+    except ValueError:
+        page = 1
+    return _mobile_json(*server_mobile.history(
+        session, request.args.get("state", "").strip().lower(), page))
+
+
+@app.route('/mobile/v1/cert', methods=['GET'])
+@door(DOOR_OPEN, why="GET /cert's reason - the phone pairs with the server "
+                     "before it holds any credential (ADR-0023)")
+def mobile_cert():
+    """The certificate this server is serving, as `GET /cert`. PEM, or 404."""
+    return serve_cert()
+
+
+@app.route('/mobile/v1/cert/next', methods=['GET'])
+@door(DOOR_OPEN, why="GET /cert/next's reason - the phone's half of a "
+                     "rotation (ADR-0020, ADR-0023)")
+def mobile_cert_next():
+    """The staged certificate, as `GET /cert/next`. PEM, or 404."""
+    return serve_cert_next()
 
 
 @app.route('/admin/change_password', methods=['POST'])
 @door(DOOR_ADMIN)
 def admin_change_password():
-    data    = request.json or {}
+    data    = request.get_json(silent=True) or {}
     current = data.get('current_password', '')
     new_pw  = data.get('new_password', '')
     if not _admin_password_ok(current):
-        return jsonify({"error": "Wrong current password"}), 401
+        return jsonify({"error": "Wrong current password",
+                        "code": "bad_password"}), 401
     if len(new_pw) < PASSWORD_MIN:
         return jsonify({"error": "Password too short (min %d chars)"
                                  % PASSWORD_MIN}), 400
@@ -4632,7 +5076,7 @@ def get_server_config():
     Every read is a `remote.action` entry like every write, since who has been
     asking is as much a fact about a delegation as what they changed.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_config", data.get('password', ''),
         address=_client_addr())
@@ -4658,7 +5102,7 @@ def set_server_config():
     told, and a delegate who saves it remotely still needs somebody at the
     console to apply it.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     who, refusal, status = _remote_authorise(
         "server_config", data.get('password', ''),
         address=_client_addr())
@@ -4700,7 +5144,7 @@ def _mail_door():
     because they predate the channel (ADR-0015), which is an argument about
     wire compatibility rather than about mail.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     return _remote_authorise("server_settings", data.get('password', ''),
                              address=_client_addr())
 
@@ -4754,13 +5198,18 @@ def set_mail_settings():
     "leave it" from "clear it" any other way.
 
     Refused with a `code`: `insecure` (403), `bad_password` (401), `bad_port`
-    (400) or `no_secret_store` (400, DPAPI is unavailable on that machine and
+    (400), `bad_address` (400, "Sends as" does not look like an address, #315)
+    or `no_secret_store` (400, DPAPI is unavailable on that machine and
     there is deliberately no plaintext fallback - ADR-0013).
+
+    A `message` beside `status` is the writer's own sentence where a save has
+    one to say - a Clear with nothing stored (#315) - so a form shows that
+    rather than claiming a password was removed.
     """
     who, refusal, status = _mail_door()
     if refusal:
         return jsonify(refusal), status
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     code, err = _save_mail_settings(
         data.get('host', ''), data.get('port', _SMTP_PORT_DEFAULT),
         data.get('from', ''), data.get('username', ''),
@@ -4768,8 +5217,10 @@ def set_mail_settings():
         password=(data['smtp_password'] if 'smtp_password' in data else _KEEP))
     if code:
         return jsonify({"error": err, "code": code}), 400
-    return jsonify({"status": "ok",
-                    "password_stored": _smtp_secret_stored()})
+    out = {"status": "ok", "password_stored": _smtp_secret_stored()}
+    if err:
+        out["message"] = err
+    return jsonify(out)
 
 
 @app.route('/admin/mail/test', methods=['POST'])
@@ -4793,7 +5244,7 @@ def send_mail_test():
     who, refusal, status = _mail_door()
     if refusal:
         return jsonify(refusal), status
-    to = str((request.json or {}).get('to', '') or "").strip()
+    to = str((request.get_json(silent=True) or {}).get('to', '') or "").strip()
     if not to:
         return jsonify({"error": "An address to send the test to is required.",
                         "code": "no_recipient"}), 400
@@ -4844,12 +5295,13 @@ def set_notify_rules():
     reach it in the situation that made them want to.
 
     Refused with a `code`: `insecure` (403), `bad_password` (401), `bad_rule`
-    (400) or `bad_level` (400).
+    (400), `bad_address` (400, a recipient that does not look like an
+    address, #315) or `bad_level` (400).
     """
     who, refusal, status = _mail_door()
     if refusal:
         return jsonify(refusal), status
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     rules = data.get('rules')
     if not isinstance(rules, list):
         return jsonify({"error": "rules has to be a list.",
@@ -4917,12 +5369,12 @@ def _since_ts(ts):
 
 # Everything server_clients reads out of this module, handed over once. It
 # sits here rather than beside the other five bind() calls for one reason:
-# `_since_ts` is directly above and is the last of the seven to be defined,
+# `_since_ts` is directly above and is the last of the five to be defined,
 # and a name handed over before it exists is the one real failure mode of
 # this pattern. Nothing in that module runs before a request, a window or a
-# background tick reaches it - `server_cert.bind()` further up is handed
-# four of its function objects rather than calling them, so it is unaffected
-# by this call being later than that one.
+# background tick reaches it - `server_cert.py` imports four of its function
+# objects (handed over by `server_cert.bind()` until #319) rather than calling
+# them at import, so it is unaffected by this call being later than that one.
 #
 # No name here is handed over as a callable the way `server_sync.bind()`
 # takes `db_path`: nothing on this list is re-pointed after import.
@@ -4933,9 +5385,6 @@ server_clients.bind(
     client_package=_client_package,
     get_db=get_db,
     load_server_cfg=_load_server_cfg,
-    log_event=_log_event,
-    member_row=_member_row,
-    member_row_by_id=_member_row_by_id,
     since_ts=_since_ts)
 
 
@@ -5033,14 +5482,21 @@ def _auto_accept_pass(now=None):
         conn.close()
 
 
-def _auto_accept_stale_pending():
-    """Background job: run the Auto-Accept pass hourly."""
+def _every(secs, fn):
+    """Background job: run `fn`, then sleep `secs`, forever (#320).
+
+    The one loop the five background jobs share - each module keeps its
+    step as a plain function and `_start_background_jobs` hands it here.
+    It runs first and sleeps after, so every job does its first tick at
+    start. An exception out of `fn` is swallowed and the next tick still
+    comes: a daemon thread that raised is a job that has silently stopped.
+    """
     while True:
         try:
-            _auto_accept_pass()
+            fn()
         except Exception:
             pass
-        time.sleep(3600)  # re-check hourly
+        time.sleep(secs)
 
 
 def _start_background_jobs():
@@ -5051,29 +5507,40 @@ def _start_background_jobs():
     # the middle of the backup whose state is on disk, and a hold nothing will
     # ever lift is worse than the crash that left it. See the function.
     _maintenance_clear_stale()
-    threading.Thread(target=_auto_accept_stale_pending, daemon=True).start()
+    # The Auto-Accept pass, hourly.
+    threading.Thread(target=_every, args=(3600, _auto_accept_pass),
+                     daemon=True).start()
     # The System Log's retention, on its own loop rather than folded into the
     # Auto-Accept one: that job is named for the rule it applies, and a second
     # rule hiding inside it is how one of them comes to be removed with the
     # other.
-    threading.Thread(target=_log_retention_loop, daemon=True).start()
+    threading.Thread(target=_every, args=(3600, _log_trim),
+                     daemon=True).start()
     # And the external asset system, on a loop of its own for the same reason.
     # It is started whatever the configuration says: the loop re-reads the
     # interval every tick and does nothing while there is none, so an Admin who
     # configures a sync gets one without restarting the server - which is the
     # rule every other setting read from that file follows (032).
-    threading.Thread(target=_sync_loop, daemon=True).start()
+    # The seed, and only that: every run stamps this itself, so what this
+    # line does is make a just-started server wait one interval before its
+    # first. Here rather than in `_sync_tick`, once, before its thread.
+    _sync_state["last"] = time.time()
+    threading.Thread(target=_every,
+                     args=(server_sync._SYNC_TICK_SECS, _sync_tick),
+                     daemon=True).start()
     # And the stale-Client sweep (#268), on its own loop for the same reason
     # the System Log's retention is not folded into Auto-Accept: a job named
     # for the rule it applies is one a later change can remove without
     # touching a rule it was never about. It re-reads the saved threshold
     # every tick, the same rule the sync loop above follows for its own
     # setting.
-    threading.Thread(target=_client_sweep_loop, daemon=True).start()
+    threading.Thread(target=_every, args=(3600, _client_sweep_once),
+                     daemon=True).start()
     # And the live certificate's expiry, on a daily loop of its own for the
     # same reason (#273): it only warns, so nothing here stages or cuts
     # over a certificate by itself (ADR-0020).
-    threading.Thread(target=_cert_expiry_loop, daemon=True).start()
+    threading.Thread(target=_every, args=(86400, _cert_expiry_check),
+                     daemon=True).start()
     # atexit rather than a line in each of the three exit paths, so the GUI's
     # quit, the service's stop and IIS recycling a worker all leave the same
     # mark. It does not fire on a kill, which is the honest outcome: a start
@@ -5240,15 +5707,6 @@ if __name__ == '__main__':
         servicemanager.StartServiceCtrlDispatcher()
     else:
         # ── Interactive GUI mode ──────────────────────────────────────────────
-        # Hide the console window that appears when built without --windowed
-        if sys.platform == "win32" and getattr(sys, 'frozen', False):
-            try:
-                ctypes.windll.user32.ShowWindow(
-                    ctypes.windll.kernel32.GetConsoleWindow(), 0  # SW_HIDE
-                )
-            except Exception:
-                pass
-
         if not _acquire_single_instance_mutex():
             # Another GUI window is already open — bring it to the foreground
             ctypes.windll.user32.MessageBoxW(

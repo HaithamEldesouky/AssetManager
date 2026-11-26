@@ -191,19 +191,41 @@ class Server:
             self.proc.wait()
         self.log.close()
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, token=None):
         data = None if body is None else json.dumps(body).encode()
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer %s" % token
         req = urllib.request.Request(
             "http://127.0.0.1:%d%s" % (self.port, path), data=data,
-            headers={"Content-Type": "application/json"})
+            headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
                 return r.status, json.loads(r.read() or b"null")
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b"null")
+            raw = e.read() or b"null"
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                # Flask's own 404 page, from a build without the route.
+                return e.code, None
 
     def get(self, path):
         return self.request(path)[1]
+
+    def session(self, body):
+        """A session token from `POST /auth/session`, or None from a build
+        without the route. Since #303 and #298 the new build refuses a move,
+        a Confirm and a Reject that carry none; an old one answers 404 here
+        and serves them open. The admin password is the install default."""
+        st, reply = self.request("/auth/session",
+                                 dict(body, password="admin",
+                                      client_id="UPGRADE-DRILL"))
+        if st == 404:
+            return None
+        check("a session is opened for %s" % (body.get("name") or "the Storekeeper"),
+              st == 200 and bool((reply or {}).get("token")), "%s %s" % (st, reply))
+        return (reply or {}).get("token")
 
 
 def seed(srv, db, round_no, taken):
@@ -224,20 +246,22 @@ def seed(srv, db, round_no, taken):
     for name in names:
         st, body = srv.request("/members", {"name": name})
         check("round %d: member %s created" % (round_no, name), st == 200, "%s %s" % (st, body))
+    sk = srv.session({"storekeeper": True})
+    desk = [srv.session({"name": name}) for name in names]
     ids = []
     for i, (asset_no, serial_no) in enumerate(assets):
         st, body = srv.request("/transactions", {
             "team_member": names[i % 2], "direction": ("Out Store", "In Store")[i % 2],
             "asset_number": asset_no or "", "serial_number": serial_no or "",
-            "notes": "upgrade drill round %d" % round_no})
+            "notes": "upgrade drill round %d" % round_no}, token=sk)
         check("round %d: transaction for %s created" % (round_no, asset_no or serial_no),
               st in (200, 201), "%s %s" % (st, body))
         conn = sqlite3.connect(db)
         ids.append(conn.execute("SELECT MAX(id) FROM transactions").fetchone()[0])
         conn.close()
-    st, body = srv.request("/confirm/%d" % ids[0], {})
+    st, body = srv.request("/confirm/%d" % ids[0], {}, token=desk[0])
     check("round %d: #%d confirmed" % (round_no, ids[0]), st == 200, "%s %s" % (st, body))
-    st, body = srv.request("/reject/%d" % ids[1], {"reason": "drill"})
+    st, body = srv.request("/reject/%d" % ids[1], {"reason": "drill"}, token=desk[1])
     check("round %d: #%d rejected" % (round_no, ids[1]), st == 200, "%s %s" % (st, body))
 
 

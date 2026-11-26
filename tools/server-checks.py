@@ -74,6 +74,7 @@ GROUPS = (
     "certificates",
     "windows",
     "screen",
+    "mobile",
 )
 
 

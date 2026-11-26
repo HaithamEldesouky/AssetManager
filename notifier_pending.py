@@ -53,6 +53,11 @@ REJECT = "reject"
 # server will always refuse, retried every fifteen seconds, is a queue that
 # never empties and never says so.
 SENT, HOLD, REFUSED = "sent", "hold", "refused"
+# Held as `HOLD` is, and for a reason that is about this laptop rather than the
+# server: the Desktop Session the answer was sent with opens nothing any more
+# (ADR-0026). Kept apart from `HOLD` because the app has one more thing to do
+# with it - put the logon window up - and the answer is replayed after it.
+LOGON = "logon"
 
 
 # ─── One answer ───────────────────────────────────────────────────────────────
@@ -91,6 +96,10 @@ def classify(reply):
     flush treats as done - somebody has the record, and asking again would only
     ever get it back.
 
+    A refused Desktop Session is `LOGON` rather than a 4xx like any other: it is
+    a refusal of who asked, not of the answer, which is still owed once this
+    engineer has logged on again (ADR-0026).
+
     A 4xx is **permanent** and leaves the queue, for the reason stated beside
     `REFUSED` above. Everything else is held: a maintenance hold, an ordinary
     5xx and a server that is not there are one situation from here, which is
@@ -102,6 +111,12 @@ def classify(reply):
         return SENT, ""
     if common.held_for_maintenance(reply):
         return HOLD, common.maintenance_notice(reply)
+    if session_refused(reply):
+        try:
+            why = (reply.json() or {}).get("error") or ""
+        except Exception:
+            why = ""
+        return LOGON, why
     if 400 <= reply.status_code < 500:
         try:
             why = (reply.json() or {}).get("error") or ""
@@ -112,16 +127,32 @@ def classify(reply):
     return HOLD, ""
 
 
+def session_refused(reply):
+    """Is this the server refusing the Desktop Session, not the request?
+
+    `401` with `session_required` (ADR-0026): a token it does not know, one
+    that has ended, or none where the Admin has made one required. Read by
+    `classify` for a Confirm or a Reject and by the app for its Pending read,
+    which are the three routes that check one.
+    """
+    if reply is None or reply.status_code != 401:
+        return False
+    try:
+        return (reply.json() or {}).get("code") == "session_required"
+    except Exception:
+        return False
+
+
 def held(entry, outcome, why):
     """The entry to keep until the server will take it, or None.
 
-    Held rather than lost on `HOLD` alone. An engineer's answer that never
+    Held rather than lost on `HOLD` and `LOGON` alone. An engineer's answer that never
     reached the server leaves a Pending Transaction the **24h Auto-Accept**
     resolves a day later with nobody having said yes - which happens to agree
     with a Confirm and is the exact opposite of a Reject, and is an answer
     nobody gave either way.
     """
-    return dict(entry, why=why) if outcome == HOLD else None
+    return dict(entry, why=why) if outcome in (HOLD, LOGON) else None
 
 
 def note(entry):
@@ -183,6 +214,7 @@ class Flush(object):
         self._stopped = False
         self.refused = []      # (entry, why) - left the queue, worth a line
         self.held = ""         # the server's words, if it stopped taking them
+        self.logon = False     # stopped because the Desktop Session was refused
 
     def next(self):
         """The next answer to try, or None when the run is over."""
@@ -192,9 +224,10 @@ class Flush(object):
 
     def took(self, outcome, why):
         """What the attempt `next()` handed out came to."""
-        if outcome == HOLD:
+        if outcome in (HOLD, LOGON):
             self._stopped = True
             self.held = why
+            self.logon = outcome == LOGON
             return
         if outcome == REFUSED:
             self.refused.append((self._items[self._at], why))
@@ -211,9 +244,15 @@ def left_pending(row):
     """The notice for a Transaction answered somewhere other than this popup.
 
     `row` is its row from the history, or None where that could not be read.
-    An answer given anywhere other than this popup is "Answered elsewhere"
-    (#284).
+    Only Origin `mobile` is named; a missing one, `desktop` and `auto` are
+    "Answered elsewhere" (#284).
     """
+    row = row or {}
+    if row.get("origin") == "mobile":
+        if row.get("rejected"):
+            return "Rejected on mobile"
+        if row.get("confirmed"):
+            return "Confirmed on mobile"
     return "Answered elsewhere"
 
 

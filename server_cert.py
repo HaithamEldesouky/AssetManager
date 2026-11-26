@@ -40,6 +40,18 @@ import time
 # add two more elevated commands to that module rather than this one.
 from server_iis import _bind_cert_command
 
+# Siblings' names, imported from the modules that define them since #319
+# rather than handed over by server.py, which only imported them to pass them
+# on: the queue and registry readers are server_clients.py's, the host in
+# front server_iis.py's, and the writer server_log.py's. Each is a module
+# global here under the name it had when bind() set it, so a check that
+# patches `server_cert._iis_host` still reaches the copy `_cut_over_cert`
+# reads.
+from server_clients import (_client_rows, _command_rows, _command_status,
+                            _queue_command)
+from server_iis import _iis_host
+from server_log import _log_event
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there and
 # here as one thing.
@@ -50,18 +62,11 @@ SSL_CERT_NEXT_PATH = None
 SSL_KEY_NEXT_PATH = None
 CERT_ROLLBACK_DIR = None
 _admin_password_ok = None
-_client_rows = None
-_command_rows = None
-_command_status = None
-_iis_host = None
-_log_event = None
-_queue_command = None
 _save_server_cfg = None
 
 
 def bind(*, base_dir, ssl_cert_path, ssl_key_path, ssl_cert_next_path,
-         ssl_key_next_path, cert_rollback_dir, admin_password_ok, client_rows,
-         command_rows, command_status, iis_host, log_event, queue_command,
+         ssl_key_next_path, cert_rollback_dir, admin_password_ok,
          save_server_cfg):
     """Give this module the server's paths and helpers. Called once, at import.
 
@@ -76,8 +81,7 @@ def bind(*, base_dir, ssl_cert_path, ssl_key_path, ssl_cert_next_path,
     """
     global BASE_DIR, SSL_CERT_PATH, SSL_KEY_PATH, SSL_CERT_NEXT_PATH
     global SSL_KEY_NEXT_PATH, CERT_ROLLBACK_DIR
-    global _admin_password_ok, _client_rows, _command_rows, _command_status
-    global _iis_host, _log_event, _queue_command, _save_server_cfg
+    global _admin_password_ok, _save_server_cfg
     BASE_DIR = base_dir
     SSL_CERT_PATH = ssl_cert_path
     SSL_KEY_PATH = ssl_key_path
@@ -85,12 +89,6 @@ def bind(*, base_dir, ssl_cert_path, ssl_key_path, ssl_cert_next_path,
     SSL_KEY_NEXT_PATH = ssl_key_next_path
     CERT_ROLLBACK_DIR = cert_rollback_dir
     _admin_password_ok = admin_password_ok
-    _client_rows = client_rows
-    _command_rows = command_rows
-    _command_status = command_status
-    _iis_host = iis_host
-    _log_event = log_event
-    _queue_command = queue_command
     _save_server_cfg = save_server_cfg
 
 
@@ -263,8 +261,8 @@ def _cert_expiry(path=None):
 def _cert_expiry_check():
     """Read the live certificate's expiry and warn as it approaches (#273).
 
-    Called once a day, from `_cert_expiry_loop` below, itself started from
-    `_start_background_jobs` beside `_log_retention_loop` and `_sync_loop`.
+    Called once a day, by `server.py`'s `_every(86400, ...)`, started from
+    `_start_background_jobs` beside `_log_trim` and `_sync_tick` (#320).
     **It only warns.** Staging and cutting over a certificate stay a thing
     an Admin does on purpose (ADR-0020) - moving the IIS binding needs the
     elevated script, and a job that rotated it unattended is half of a
@@ -286,16 +284,6 @@ def _cert_expiry_check():
         _log_event("cert.expiry_critical", detail, level="error")
     elif days_left <= CERT_WARN_DAYS:
         _log_event("cert.expiry_warning", detail, level="warn")
-
-
-def _cert_expiry_loop():
-    """Background job: check the live certificate's expiry daily (#273)."""
-    while True:
-        try:
-            _cert_expiry_check()
-        except Exception:
-            pass
-        time.sleep(86400)  # re-check daily
 
 
 CERT_NEXT_DAYS = 365

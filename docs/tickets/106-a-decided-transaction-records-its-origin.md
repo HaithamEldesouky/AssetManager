@@ -2,19 +2,20 @@
 
 **Type:** feature · **Depends on:** none · **Issue:** [#282](https://github.com/HaithamEldesouky/AssetManager/issues/282)
 
+Part of the Mobile Notifier (ADR-0023, ADR-0024, ADR-0025). Tickets 106-117.
+
 ## Finding
 
 A Transaction's row says that it was Confirmed or Rejected but not where the
 answer came from. `transactions` has no such column (`server.py` `init_db`,
 `docs/reference/database.md`), and the System Log's `transaction.confirmed` and
 `transaction.rejected` entries record only `address=_client_addr()` - no actor,
-no client. An Auto-Approved or Auto-Accepted Confirmed is a different kind of
-answer from one an Engineer gave at the desktop, and nothing in the row records
-which.
+no client. Once a phone can answer (113-114), the desktop must be able to say
+"Confirmed (mobile)", and that needs the server to have recorded it.
 
 ## Design
 
-**Origin** (`CONTEXT.md`) is one of `desktop`, `auto`. It is decided by
+**Origin** (`CONTEXT.md`) is one of `desktop`, `mobile`, `auto`. It is decided by
 the Asset Server from the route the answer came through, never read from the
 request body.
 
@@ -22,6 +23,8 @@ request body.
 - `POST /confirm/<id>` and `POST /reject/<id>` write `desktop`.
 - `_create_transaction` writes `auto` when it Auto-Approves; `_auto_accept_pass`
   writes `auto` for every row it Auto-Accepts.
+- 110 will write `mobile` from the mobile routes; this ticket only makes the
+  column and the three writers above.
 - Migration backfill: `auto` where `auto_approved = 1`, otherwise NULL. NULL means
   "decided before Origin existed" and shows no label. Do not guess `desktop` for
   old rows.
@@ -44,6 +47,7 @@ request body.
 ## Not in this ticket
 
 - Any label in any window (107).
+- The `mobile` writer (110).
 
 ## Coverage
 

@@ -69,7 +69,7 @@ somebody's proxy answering about this request; an ordinary 5xx from the server
 is about the one row and the row behind it may well go through. Both spellings
 are one function in `common.py`, `held_for_maintenance`, because a client that
 tested for the wrong string would treat a hold as an ordinary error and what
-that costs is different in each of them - forty POSTs on the Tk thread in the
+that costs is different in each of them - forty POSTs on every tick in the
 Storekeeper, an engineer's answer thrown away in the Notifier.
 
 ## The open list is the set that stays open

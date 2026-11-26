@@ -13,7 +13,70 @@ import ui_kit
 from ui_kit import font
 
 import server_gui
+from server_cert import _cert_fingerprint
 from server_gui import _capability_holders, _capability_state, _track_unsaved
+
+
+def _mobile_sessions(S, member_id):
+    """Every session one Engineer holds, both origins, newest use first
+    (#287, #296).
+
+    Phones are not Clients, so Connected Clients never lists them (ADR-0023);
+    this is the one place the Admin sees them. A Desktop Session names the
+    Client it was opened at (ADR-0026), and the hostname that Client last
+    reported is joined in so the line says which laptop. Only the columns the
+    card shows are read - the token hash is never selected.
+    """
+    conn = S.get_db()
+    try:
+        return conn.execute(
+            "SELECT s.id, s.origin, s.phone_model, s.client_id,"
+            " COALESCE(c.hostname, '') AS hostname, s.last_used_at,"
+            " s.cert_fingerprint "
+            "FROM mobile_sessions s"
+            " LEFT JOIN clients c ON c.client_id = s.client_id "
+            "WHERE s.member_id=? "
+            "ORDER BY s.last_used_at DESC", (member_id,)).fetchall()
+    finally:
+        conn.close()
+
+
+def _revoke_mobile_sessions(S, member_id, name, session_id=None):
+    """End every session this Engineer holds, or the one `session_id` names;
+    how many it ended (#287, #296).
+
+    The same door removal and a changed password use, so it writes
+    `mobile.revoked` itself and touches no other Engineer's sessions.
+    """
+    return S.server_mobile.end_sessions(
+        member_id, name, "revoked by the Admin (Manage Users)",
+        session_id=session_id)
+
+
+def _session_line(s, staged):
+    """One session's line on the card: where it was opened, and when last
+    used. A phone carries its certificate; a laptop's is Connected Clients'."""
+    when = s["last_used_at"] or "—"
+    if s["origin"] == "desktop":
+        return "Desktop  ·  %s  ·  last used %s" % (
+            s["hostname"] or s["client_id"] or "—", when)
+    return "Phone  ·  %s  ·  last used %s  ·  certificate %s" % (
+        s["phone_model"] or "—", when,
+        _session_cert_cell(s["cert_fingerprint"], staged))
+
+
+def _session_cert_cell(held, staged):
+    """What a session's certificate shows: Connected Clients' words (#226).
+
+    A verdict only where a certificate is staged, as Connected Clients gives
+    one only where the server is serving one.
+    """
+    if not held:
+        return "—"
+    tail = ".." + held[-5:]
+    if not staged:
+        return tail
+    return ("OK  " if held == staged else "NO  ") + tail
 
 
 def _bind_palette():
@@ -510,6 +573,12 @@ def manage_users(root):
     def do_rename(member_id, var, original):
         new_name = var.get().strip()
         if new_name == original:
+            # Nothing to do, and said so: a Rename that changed nothing used to
+            # leave the line as it was, which read as a click that went nowhere.
+            # save_unsaved() only calls in on a changed name, so it never lands
+            # here.
+            msg.config(text="Type the new name first - %s is already this "
+                            "Engineer's name." % original, fg=FAINT)
             return True
         payload, status = S._rename_member(member_id, new_name, None,
                                           authorised_as="Admin (Server GUI)")
@@ -680,6 +749,20 @@ def manage_users(root):
         msg.config(text="✓  %s is off the Engineer list. Their Transactions "
                         "are untouched." % name, fg=FAINT)
 
+    def revoke_mobile(member_id, name, session_id=None):
+        if not mb.askyesno("Revoke sessions",
+                           ("End every session %s holds?\n\n"
+                            "Each phone and laptop is signed out and must log "
+                            "on again." if session_id is None else
+                            "End this session of %s?\n\n"
+                            "That phone or laptop is signed out and must log "
+                            "on again.") % name, parent=win):
+            return
+        n = _revoke_mobile_sessions(S, member_id, name, session_id)
+        repaint()
+        msg.config(text="✓  %d session%s of %s ended."
+                        % (n, "" if n == 1 else "s", name), fg=FAINT)
+
     def engineer_card(r):
         name = r["name"]
         box = tk.Frame(people, bg=CARD, highlightthickness=1,
@@ -777,6 +860,39 @@ def manage_users(root):
                            "untouched either way." % S.PASSWORD_MIN,
                  bg=CARD, fg=FAINT, font=font("micro"), wraplength=470,
                  justify="left").pack(anchor="w", pady=(4, 0))
+
+        # Sessions (#287, ADR-0024; #296, ADR-0026): phones signed in and
+        # laptops logged on as this Engineer, each with a Revoke of its own.
+        # Read each time the card is built, like the state pills above, and
+        # revoked behind the door this window already took - no new prompt.
+        sessions = _mobile_sessions(S, r["id"])
+        staged = _cert_fingerprint(S.SSL_CERT_NEXT_PATH)
+        mline = tk.Frame(pad, bg=CARD)
+        mline.pack(fill="x", pady=(7, 0))
+        tk.Label(mline, text="Sessions", bg=CARD, fg=SUBTEXT,
+                 font=font("caption")).pack(side="left", padx=(0, 8))
+        tk.Label(mline, text="%d signed in" % len(sessions) if sessions
+                 else "none signed in", bg=CARD, fg=FAINT,
+                 font=font("body")).pack(side="left")
+        tk.Button(mline, text="Revoke all sessions", bg=CARD2,
+                  fg=DANGER if sessions else FAINT, font=font("body"),
+                  relief="flat", cursor="hand2",
+                  state="normal" if sessions else "disabled",
+                  command=lambda mid=r["id"], n=name: revoke_mobile(mid, n),
+                  activebackground=LINE).pack(side="right", ipadx=8, ipady=4)
+        for s in sessions:
+            line = _session_line(s, staged)
+            sline = tk.Frame(pad, bg=CARD)
+            sline.pack(fill="x", pady=(2, 0))
+            # The button first, so pack keeps it when the line is long.
+            tk.Button(sline, text="Revoke", bg=CARD2, fg=DANGER,
+                      font=font("micro"), relief="flat", cursor="hand2",
+                      command=lambda mid=r["id"], n=name, sid=s["id"]:
+                          revoke_mobile(mid, n, sid),
+                      activebackground=LINE).pack(side="right", ipadx=6)
+            tk.Label(sline, text=line, bg=CARD,
+                     fg=WARNING if "certificate NO" in line else SUBTEXT,
+                     font=font("micro")).pack(side="left", anchor="w")
 
         # Access Profile. Read off the row each time the card is built, like
         # the Own Password state above and for the same reason.
@@ -880,14 +996,14 @@ def manage_users(root):
                 dlg_msg.config(text="✗  %s is already on the Engineer "
                                     "list. Auto-Approve is the tick on "
                                     "their card." % name, fg=DANGER)
-                return
+                return False
             payload, status = S._save_member(
                 name, None, bool(dlg_auto.get()),
                 authorised_as="Admin (Server GUI)")
             if status >= 400:
                 dlg_msg.config(text="✗  " + payload.get("error", "Refused"),
                               fg=DANGER)
-                return
+                return False
             dlg_name_e.delete(0, "end")
             repaint()
             msg.config(text="✓  %s is on the Engineer list and can be "
@@ -897,14 +1013,17 @@ def manage_users(root):
                             "optional, and is set on that card too."
                             % payload["name"], fg=SUCCESS)
             dlg_close()
+            return True
 
         def dlg_unsaved():
             return bool(dlg_name_e.get().strip())
 
         def dlg_save_unsaved():
-            if dlg_name_e.get().strip():
-                do_add()
-            return not dlg_unsaved()
+            if not dlg_name_e.get().strip():
+                return True
+            # do_add's own answer, not the entry read back: a successful add
+            # closes this dialog, and the entry is gone with it (#306).
+            return do_add()
 
         dlg_close = _track_unsaved(dlg, "Add an Engineer", dlg_unsaved,
                                    dlg_save_unsaved)

@@ -180,6 +180,10 @@ def mail_settings(root):
              bg=CARD, fg=FAINT, font=font("micro"), anchor="w",
              wraplength=460, justify="left").pack(fill="x", pady=(4, 0))
 
+    # The writer's own sentence on a save that has one (#315) - a Clear with
+    # nothing stored - kept for do_clear rather than replaced by its own.
+    said = {"note": ""}
+
     def save(clear_password=False):
         """Write the settings. Returns True when they were written."""
         typed = "" if not S.HAS_DPAPI else pw_e.get()
@@ -191,6 +195,7 @@ def mail_settings(root):
         if code:
             msg.config(text="✗  " + err, fg=DANGER)
             return False
+        said["note"] = err
         if touching:
             pw_e.delete(0, "end")
         pw_note.config(
@@ -212,7 +217,9 @@ def mail_settings(root):
 
     def do_clear():
         if save(clear_password=True):
-            msg.config(text="✓  Saved, and the stored password removed.",
+            msg.config(text="✓  " + (said["note"] or
+                                     "Saved, and the stored password "
+                                     "removed."),
                        fg=SUCCESS)
 
     def do_test():

@@ -750,12 +750,12 @@ def check_a_quiet_tick_paints_nothing():
         def log_message(self, *a):
             pass
 
-    port = 59997
     try:
-        httpd = HTTPServer(("127.0.0.1", port), _Stats)
+        httpd = HTTPServer(("127.0.0.1", 0), _Stats)
     except OSError as ex:
-        skip("port %d could not be taken (%s)" % (port, ex))
+        skip("a loopback port could not be taken (%s)" % ex)
         return
+    port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     images = []
@@ -911,13 +911,13 @@ def check_the_console_probes_answer_over_a_self_signed_listener():
         shutil.rmtree(tmp, ignore_errors=True)
         skip("cryptography is not installed (%s)" % ex)
         return
-    port = 59996
     try:
-        httpd = HTTPServer(("127.0.0.1", port), _Answer)
+        httpd = HTTPServer(("127.0.0.1", 0), _Answer)
     except OSError as ex:
         shutil.rmtree(tmp, ignore_errors=True)
-        skip("port %d could not be taken (%s)" % (port, ex))
+        skip("a loopback port could not be taken (%s)" % ex)
         return
+    port = httpd.server_address[1]
     sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     sctx.load_cert_chain(cert, key)
     httpd.socket = sctx.wrap_socket(httpd.socket, server_side=True)
@@ -989,6 +989,233 @@ def check_the_console_probes_answer_over_a_self_signed_listener():
         M._SERVER_CFG.clear()
         M._SERVER_CFG.update(was[2])
         IM._port_serves_tls = was[3]
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def check_the_console_reads_running_where_stats_needs_a_session():
+    """A port that refuses /stats without a session still reads RUNNING.
+
+    #344. Since #303 `GET /stats` is behind the Storekeeper Session, and the
+    console's probe carries no credential and must not (the group above
+    asserts that) - so it got a 401 on every tick and a production console
+    read a server serving every client as NOT RESPONDING, its four tiles at
+    "-". Every listener in this file answered any path with the counts, which
+    is why none of them saw it. This one answers the way the real server
+    does: 401 on /stats, 200 on /health. The banner has to read RUNNING and
+    the tiles have to hold the database's own counts, and once the port
+    stops answering the banner has to move.
+    """
+    head("the console reads RUNNING where /stats needs a session")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    asked = []
+
+    class _AsServed(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            if self.path == "/health":
+                code, body = 200, b'{"status":"ok"}'
+            else:
+                code, body = 401, b'{"error":"session_required"}'
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    try:
+        httpd = HTTPServer(("127.0.0.1", 0), _AsServed)
+    except OSError as ex:
+        skip("a loopback port could not be taken (%s)" % ex)
+        return
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    ticks = []
+    real_tick = M._gui_snapshot
+
+    def _spy_tick(limit=18):
+        ticks.append(1)
+        return real_tick(limit)
+
+    def tiles(root):
+        found = {}
+        for w in widgets(root):
+            try:
+                if w.winfo_class() == "Label" and w.cget("text") in GM._COUNT_KEEP:
+                    for sib in w.master.winfo_children():
+                        if sib is not w:
+                            found[w.cget("text")] = sib.cget("text")
+            except Exception:
+                pass
+        return found
+
+    was = (M.PORT, IM._iis_host, dict(M._SERVER_CFG))
+    M.PORT = port
+    IM._iis_host = lambda: None
+    M._SERVER_CFG.pop("ssl_enabled", None)
+    M._SERVER_CFG["refresh_secs"] = 2
+    M._gui_snapshot = _spy_tick
+    fresh_db()
+    root = None
+    try:
+        root = gui_root(tk)
+
+        def pump(n):
+            want = len(ticks) + n
+            deadline = time.time() + 30
+            while time.time() < deadline and len(ticks) < want:
+                root.update_idletasks()
+                root.update()
+                time.sleep(0.02)
+            return len(ticks) >= want
+
+        if not pump(1):
+            bad("the refresh tick never ran - nothing below is a check")
+            return
+        if "/stats" in asked:
+            bad("the probe still asks /stats, which needs a session")
+        else:
+            ok("the probe never asks /stats")
+        eq("it asks /health", "/health" in asked, True)
+        eq("and reads a port that refuses /stats as RUNNING",
+           _health_fill(root), str(GM.SUCCESS))
+        want = {str(v) for v in M._stats_counts().values()}
+        got = tiles(root)
+        eq("all four tiles are there", len(got), len(GM._COUNT_KEEP))
+        if got and set(got.values()) <= want:
+            ok("and they hold the database's own counts: %s" % got)
+        else:
+            bad("the tiles read %s where the database says %s" % (got, want))
+
+        httpd.shutdown()
+        if not pump(2):
+            bad("the window stopped ticking")
+            return
+        eq("and NOT RESPONDING once the port stops answering",
+           _health_fill(root), str(GM.DANGER))
+    finally:
+        M._gui_snapshot = real_tick
+        try:
+            httpd.shutdown()
+        except Exception:
+            pass
+        httpd.server_close()
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+        M.PORT, IM._iis_host = was[0], was[1]
+        M._SERVER_CFG.clear()
+        M._SERVER_CFG.update(was[2])
+
+
+def check_the_console_probe_names_the_iis_site():
+    """Under IIS the loopback probe asks by the site's name, not by address.
+
+    #342. Where several sites share one port IIS routes by host header, and a
+    site bound to `assetmanager.example.com` answers that name and nothing else:
+    the probe asked `127.0.0.1`, IIS answered 404, and a server serving every
+    client was captioned NOT RESPONDING. The group above could not see it -
+    its listener answers any Host. This listener answers only the name in the
+    certificate, the way that binding does, and both halves are asserted: the
+    name the certificate carries is what goes out under IIS, and off IIS the
+    probe is the address it always was.
+    """
+    head("the console probe names the IIS site")
+    import contextlib
+    import shutil
+    import ssl
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from _devtools import make_cert
+
+    site = "assetmanager.example.test"
+    seen = {"host": None, "sni": None}
+
+    class _HostBound(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["host"] = self.headers.get("Host")
+            hit = (seen["host"] or "").split(":")[0] == site
+            body = json.dumps({"total": 1} if hit else {}).encode("utf-8")
+            self.send_response(200 if hit else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    tmp = tempfile.mkdtemp()
+    cert, key = os.path.join(tmp, "cert.pem"), os.path.join(tmp, "key.pem")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            make_cert(cert, key, names=[site, "127.0.0.1"])
+    except ImportError as ex:
+        shutil.rmtree(tmp, ignore_errors=True)
+        skip("cryptography is not installed (%s)" % ex)
+        return
+    port = 59995
+    try:
+        httpd = HTTPServer(("127.0.0.1", port), _HostBound)
+    except OSError as ex:
+        shutil.rmtree(tmp, ignore_errors=True)
+        skip("port %d could not be taken (%s)" % (port, ex))
+        return
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(cert, key)
+
+    def _sni(sock, name, ctx):
+        seen["sni"] = name
+    sctx.sni_callback = _sni
+    httpd.socket = sctx.wrap_socket(httpd.socket, server_side=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def ask():
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        seen["host"] = seen["sni"] = None
+        return GM._loopback_get("/stats", ctx)
+
+    was = (M.PORT, IM._iis_host, M.SSL_CERT_PATH)
+    M.PORT = port
+    M.SSL_CERT_PATH = cert
+    try:
+        IM._iis_host = lambda: None
+        eq("off IIS there is no site name", IM._iis_site_name(cert), None)
+        eq("and the probe asks by address, which this binding refuses",
+           ask(), None)
+        eq("  with Host 127.0.0.1", (seen["host"] or "").split(":")[0],
+           "127.0.0.1")
+
+        IM._iis_host = lambda: {"site": "AssetManager",
+                                "app_pool": "AssetManagerPool",
+                                "cert_thumbprint": "AB12"}
+        eq("under IIS the site name is the certificate's first DNS name",
+           IM._iis_site_name(cert), site)
+        eq("and the probe gets its answer", ask(), {"total": 1})
+        eq("  asking with that name as Host",
+           (seen["host"] or "").split(":")[0], site)
+        eq("  and as SNI", seen["sni"], site)
+        eq("an unreadable certificate is no name, not a raise",
+           IM._iis_site_name(os.path.join(tmp, "missing.pem")), None)
+    finally:
+        M.PORT, IM._iis_host, M.SSL_CERT_PATH = was
+        try:
+            httpd.shutdown()
+        except Exception:
+            pass
+        httpd.server_close()
         shutil.rmtree(tmp, ignore_errors=True)
 
 

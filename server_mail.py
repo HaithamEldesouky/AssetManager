@@ -39,6 +39,8 @@ come over through `bind()`, handed rather than imported back for the reason
 `server_cert.py`'s docstring gives - `server.py` runs as `__main__` under
 `applaunch`'s `runpy.run_path`, so `from server import _log_event` would
 execute the whole server a second time rather than reach the one running.
+Since #319 `_log_event`, `LOG_LEVELS` and `event_sentence` are imported from
+`server_log.py` instead, the module that has defined them since #227.
 
 `_KEEP` is the one name imported rather than bound, and it comes from
 `register_engineers` rather than from `server.py`. `_save_mail_settings`'s
@@ -63,23 +65,26 @@ from email.message import EmailMessage
 # docstring above.
 from register_engineers import _KEEP
 
+# The System Log's own names, imported from the sibling that defines them
+# since #319 rather than handed over by server.py, which only imported them to
+# pass them on. This is the one direction of the server_log/server_mail cycle
+# that is a plain import: server_log keeps being handed `_notify_of` through
+# its bind(), so neither module imports the other at load.
+from server_log import LOG_LEVELS, _log_event, event_sentence
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there and
 # here as one thing.
-LOG_LEVELS = None
 SMTP_SECRET_PATH = None
 _load_server_cfg = None
-_log_event = None
 _save_server_cfg = None
 _secret_get = None
 _secret_set = None
 _validate_port = None
-event_sentence = None
 
 
-def bind(*, log_levels, smtp_secret_path, load_server_cfg, log_event,
-         save_server_cfg, secret_get, secret_set, validate_port,
-         event_sentence):
+def bind(*, smtp_secret_path, load_server_cfg, save_server_cfg, secret_get,
+         secret_set, validate_port):
     """Give this module everything it reads out of server.py. Called once.
 
     Keyword-only and exhaustive, the same contract `server_cert.bind()` and
@@ -88,7 +93,9 @@ def bind(*, log_levels, smtp_secret_path, load_server_cfg, log_event,
     block rather than by hand, because 036's own note found fourteen names a
     hand-written list had missed. `event_sentence` is the ninth, added by
     #071 so `_notify_of` renders through the one sentence the window and the
-    export already do rather than composing its own line.
+    export already do rather than composing its own line. #319 took it, with
+    `_log_event` and `LOG_LEVELS`, off the list again: all three are
+    `server_log.py`'s, a sibling, and are imported above, leaving six.
 
     Two of the eight names that block above `event_sentence` are `_secret_set`
     and `_secret_get`, which stayed behind rather than answering only to mail -
@@ -105,20 +112,14 @@ def bind(*, log_levels, smtp_secret_path, load_server_cfg, log_event,
     install has one; `tools/server-checks.py` is the only thing that imports a
     second, and it gives each staged copy a `server_mail` of its own.
     """
-    global LOG_LEVELS, SMTP_SECRET_PATH, _load_server_cfg, _log_event
+    global SMTP_SECRET_PATH, _load_server_cfg
     global _save_server_cfg, _secret_get, _secret_set, _validate_port
-    LOG_LEVELS = log_levels
     SMTP_SECRET_PATH = smtp_secret_path
     _load_server_cfg = load_server_cfg
-    _log_event = log_event
     _save_server_cfg = save_server_cfg
     _secret_get = secret_get
     _secret_set = secret_set
     _validate_port = validate_port
-    # `global event_sentence` is a syntax error where `event_sentence` is
-    # also the parameter, exactly `get_db`'s reason in server_log.py and
-    # server_archive.py - so the module global is set the one way left.
-    globals()["event_sentence"] = event_sentence
 
 
 # How long the whole conversation with the mail server may take. Bounded for
@@ -169,13 +170,41 @@ def _smtp_secret_stored():
     return os.path.exists(SMTP_SECRET_PATH)
 
 
+def _not_an_address(value):
+    """The first of `value`'s addresses that does not look like one, or "".
+
+    `value` is one address or several split on `,` or `;`, the way
+    `_notify_rules` reads a rule's recipients back. Looking like one is one
+    `@`, something either side of it and no spaces - nothing stricter (#315):
+    the relay is what decides whether a mailbox exists, and a check that
+    second-guessed it would refuse a real address somebody needs.
+    """
+    for a in str(value or "").replace(";", ",").split(","):
+        a = a.strip()
+        if not a:
+            continue
+        local, at, domain = a.partition("@")
+        if (not at or not local or not domain or "@" in domain
+                or any(ch.isspace() for ch in a)):
+            return a
+    return ""
+
+
 def _save_mail_settings(host, port, sender, username, starttls,
                         password=_KEEP):
     """The one place the mail settings are written. #172.
 
     Returns ``(code, message)``, and ``("", "")`` where they were written -
     `_save_asset`'s shape rather than `_delete_member`'s, because both callers
-    want the sentence and only one of them wants an HTTP status.
+    want the sentence and only one of them wants an HTTP status. One success
+    carries a message (#315): a Clear with no password stored answers
+    ``("", "There was no stored password to clear...")``, because "removed"
+    would be a report of something that did not happen.
+
+    A "Sends as" that does not look like an address is refused `bad_address`
+    naming it, before anything is written (#315). An empty one is not refused:
+    that is a server with no mail set up, which `_smtp_send_now` already
+    answers for.
 
     It exists for the reason `_save_member` exists: the console's Mail Settings
     window and `POST /admin/mail` are two doors onto one decision, and that
@@ -198,15 +227,27 @@ def _save_mail_settings(host, port, sender, username, starttls,
     port, err = _validate_port(port or _SMTP_PORT_DEFAULT)
     if err:
         return "bad_port", err
+    sender = str(sender or "").strip()
+    if sender and _not_an_address(sender):
+        return ("bad_address",
+                "'%s' is not an email address. \"Sends as\" has to be one "
+                "address, like assets@example.com." % sender)
+    note = ""
     if password is not _KEEP:
-        err = _smtp_secret_set(password or "")
-        if err:
-            return "no_secret_store", err
+        if not (password or "") and not _smtp_secret_stored():
+            # Nothing to remove, so nothing is removed and nothing says it
+            # was - the rest of the form is still saved below.
+            note = ("There was no stored password to clear. The other "
+                    "settings were saved.")
+        else:
+            err = _smtp_secret_set(password or "")
+            if err:
+                return "no_secret_store", err
     _save_server_cfg(smtp_host=str(host or "").strip(), smtp_port=port,
-                     smtp_from=str(sender or "").strip(),
+                     smtp_from=sender,
                      smtp_username=str(username or "").strip(),
                      smtp_starttls=bool(starttls))
-    return "", ""
+    return "", note
 
 
 def _send_test_mail(to, actor, address=""):
@@ -427,6 +468,14 @@ def _save_notify_rules(rules, actor, address=""):
                                        if event else
                                        "One row has recipients and no event."),
                     [])
+        bad = _not_an_address(to)
+        if bad:
+            # #315: a recipient that is not an address is a rule that mails
+            # nobody and still reads as configured.
+            return ("bad_address",
+                    "'%s' is not an email address. A rule's recipients have "
+                    "to be addresses, like it@example.com, separated by "
+                    "commas." % bad, [])
         if level not in LOG_LEVELS:
             return ("bad_level",
                     "'%s' is not a level. It is one of %s."

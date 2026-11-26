@@ -78,6 +78,13 @@ cert_rollback/
 # answer dropped here is a Transaction the 24h Auto-Accept resolves with
 # nobody having said yes.
 pending_answers.json
+# The Notifier's Desktop Session (ADR-0026), DPAPI-encrypted for the account
+# that logged on. A credential, so never in the repo even as ciphertext.
+desktop_session.dat
+# The Storekeeper's Storekeeper Session (ADR-0027), DPAPI-encrypted for the
+# account that ran the app. A credential, so never in the repo even as
+# ciphertext.
+storekeeper_session.dat
 seen_rejections.json
 # The last asset types common.fetch_asset_types() actually saw, so a client
 # shows that rather than the baked-in fallback the moment the server cannot
@@ -334,3 +341,11 @@ packages/
 # These" has listed *.exe all along; output\ was what actually covered it, so
 # removing that line left the claim enforced by nothing.
 *.exe
+
+# Mobile Notifier (android/, ADR-0025): signing keys never enter the repo, and
+# neither does the per-machine SDK path or Gradle's output (build/ is above).
+*.jks
+*.keystore
+local.properties
+android/.gradle/
+android/.idea/

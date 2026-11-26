@@ -1,8 +1,18 @@
 ---
-status: accepted
+status: superseded
+superseded-by: 0026
 ---
 
 # Transaction endpoints stay unauthenticated
+
+**Superseded by [ADR-0026](0026-a-desktop-notifier-answers-with-a-desktop-session.md).**
+The argument below is against a shared secret shipped in every package. A
+Desktop Session is a token one Engineer's logon earns on one laptop, which is
+not that, so `/confirm`, `/reject` and `/pending` close. The routes the
+Storekeeper shares - `POST /transactions`, `GET /transactions`, `/export`,
+`/stats` - stay open for the reason given here, and ADR-0026 says so; ADR-0027 closes
+those with a Storekeeper Session. What
+follows is kept as written.
 
 `POST /transactions`, `POST /confirm/<id>` and `POST /reject/<id>` accept any
 request that reaches the port. No password, no token, no client identity. Every

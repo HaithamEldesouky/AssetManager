@@ -111,30 +111,20 @@ SHARD_CAP = {"client": 4}
 # windows client-checks.py measures - `PASSWORD_MIN`'s second copy in it is
 # cascade's row, and cascade always runs.
 MAP = (
-    (r"^server\.py$", ("server",)),
-    (r"^server_gui\.py$", ("server",)),
-    (r"^server_cert\.py$", ("server",)),
-    (r"^register_assets\.py$", ("server",)),
-    (r"^register_transactions\.py$", ("server",)),
-    (r"^register_engineers\.py$", ("server",)),
-    (r"^server_mail\.py$", ("server",)),
-    (r"^server_sync\.py$", ("server",)),
-    (r"^server_clients\.py$", ("server",)),
-    (r"^server_log\.py$", ("server",)),
-    (r"^server_archive\.py$", ("server",)),
-    (r"^server_lookup\.py$", ("server",)),
-    (r"^server_iis\.py$", ("server",)),
+    # One row for the whole server, by name (#145): server.py and every
+    # server_*.py, the three registers, and the gui_*.py windows. It was
+    # fourteen rows beside the gui_* one, each added by hand with a new module
+    # and each a chance to leave one out; tools/server_checks/stage.py stages
+    # the same three patterns.
     # One row rather than nine: the nine console window modules #235 split
     # server_gui.py into are the same suite as the file they came out of, and
     # nine rows saying so would be nine chances to leave one out.
-    (r"^gui_\w+\.py$", ("server",)),
+    (r"^(server\w*|register_\w+|gui_\w+)\.py$", ("server",)),
     (r"^migrations/", ("server",)),
     (r"^(common|ui_kit)\.py$", ("server", "client", "palette")),
-    (r"^(storekeeper_app|storekeeper_export|storekeeper_bulk"
-      r"|storekeeper_propose|notifier_app"
-      r"|notifier_pending"
-      r"|notifier_remote|installer|applaunch|client_update)\.py$",
-     ("client",)),
+    # Each client app's own modules, by name for the same reason (#145).
+    (r"^(storekeeper|notifier)_\w+\.py$", ("client",)),
+    (r"^(installer|applaunch|client_update)\.py$", ("client",)),
     (r"^run_\w+\.pyw?$", ("client",)),
     (r"^tools/server-checks\.py$", ("server",)),
     # The check groups #221 split that file into. The row above is the entry
@@ -163,8 +153,12 @@ MAP = (
     # runs it, and an edit to it is proved by running it that way.
     (r"^tools/upgrade-drill\.py$", ()),
     (r"^requirements-", ("server", "client")),
+    # The Mobile Notifier (ADR-0025): Kotlin, built by tools/build-apk.ps1 and
+    # proved by building it. No Python gate reads a line of it, and an unmapped
+    # path would run every one of them.
+    (r"^android/", ()),
     # Prose, and the things that are only ever read by a person or by cascade.
-    (r"^(docs/|\.dev/)", ()),
+    (r"^(docs/|prototypes/|\.dev/)", ()),
     (r"^[^/]+\.md$", ()),
     (r"^\.gitignore$", ()),
     (r"^tools/deploy(\.example)?\.json$", ()),
@@ -228,6 +222,23 @@ def plan(paths):
     if unmapped:
         want.update(g for g in GATES if g not in RELEASE_ONLY)
     return want, unmapped
+
+
+def unmapped_modules():
+    """Every top-level module of this repo that no MAP row names (#145).
+
+    MAP matches the apps' modules by name pattern rather than one row each, so
+    a module whose name fits none of them would owe every gate on every diff
+    that touches it - safe, and silent. This makes it loud instead: a module
+    at the repo root maps to a suite, or to () on purpose, or the run is RED.
+    Tracked and untracked both, since a new module nothing has committed yet
+    is the case this is for; ignored files are nobody's module.
+    """
+    out = git("ls-files", "--cached", "--others", "--exclude-standard")
+    names = sorted({p.strip() for p in out.splitlines()
+                    if re.match(r"^[^/]+\.pyw?$", p.strip())})
+    return [p for p in names
+            if not any(re.match(pattern, p) for pattern, _ in MAP)]
 
 
 def run_gate(name, shards, verbose):
@@ -372,16 +383,24 @@ def main():
             print("  Map them in tools/gate.py and document the row in "
                   "docs/reference/tooling.md.")
 
+    loose = unmapped_modules()
+    if loose:
+        print("\n%d module(s) at the repo root no MAP row names - the run is "
+              "RED whatever the gates say:" % len(loose))
+        for p in loose:
+            print("    %s" % p)
+        print("  Give each a pattern in tools/gate.py's MAP, or () on purpose.")
+
     order = [g for g in ("cascade", "server", "client", "palette", "deploy",
                          "upgrade")
              if g in want]
     print("\ngates: %s   (up to %d shard(s) where a suite takes them)"
           % (", ".join(order), shards))
     if listing:
-        return 0
+        return 1 if loose else 0
 
     started = time.time()
-    rc = 0
+    rc = 1 if loose else 0
     for name in order:
         t = time.time()
         one, lines = run_gate(name, shards, verbose)

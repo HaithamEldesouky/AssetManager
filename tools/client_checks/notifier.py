@@ -10,8 +10,10 @@ import ast
 import io
 import json
 import os
+import threading
+import time
 
-from client_checks.stage import (C, NP, NR, NT, R, SK, SRC, SRC_FILES,
+from client_checks.stage import (C, NP, NR, NT, R, SK, SRC, SRC_FILES, STAGE,
                                  _enclosing_functions, _offline, bad, close,
                                  controls, eq, head, ok, opened, quiesce, run,
                                  tk_or_skip, widgets)
@@ -228,12 +230,14 @@ def check_the_notifier_decides_below_the_window():
     eq("a deferred popup that leaves Pending is dropped, not re-shown",
        (pq3.departed([row(3)]), [_t["id"] for _t in pq3.queue]),
        ([1], [3]))
-    eq("an answer given elsewhere always reads the same",
+    eq("the notice names mobile only where Origin says so",
        [P.left_pending(_r) for _r in (
+           {"confirmed": 1, "origin": "mobile"},
+           {"rejected": 1, "origin": "mobile"},
            {"confirmed": 1, "origin": "desktop"},
            {"confirmed": 1}, {"confirmed": 1, "origin": "auto"}, None)],
-       ["Answered elsewhere", "Answered elsewhere",
-        "Answered elsewhere", "Answered elsewhere"])
+       ["Confirmed on mobile", "Rejected on mobile", "Answered elsewhere",
+        "Answered elsewhere", "Answered elsewhere", "Answered elsewhere"])
 
 
 def check_the_notifier_holds_an_answer_the_server_would_not_take():
@@ -1234,14 +1238,6 @@ def check_the_notifier_reject_can_be_backed_out_of():
     # a server this file deliberately does not have.
     app._poll_once = lambda: None
 
-    # The popup's own countdown, silenced for the same reason the background
-    # ticks at the top of this file are: it re-arms itself every two seconds,
-    # and one still armed when a popup here is closed fires against a window
-    # that has gone - which Tk reports as `invalid command name` on stderr,
-    # printed among the results and reading exactly like a failure.
-    real_tick = NT.NotificationPopup._tick
-    NT.NotificationPopup._tick = lambda self: None
-
     finished, rejected = [], []
     real_finished = app._popup_finished
 
@@ -1353,9 +1349,91 @@ def check_the_notifier_reject_can_be_backed_out_of():
            and app._current_popup.trans.get("id"), 4)
     finally:
         app._popup_finished = real_finished
-        NT.NotificationPopup._tick = real_tick
         if app._current_popup is not None:
             app._current_popup.close()
+    app.running = False
+    quiesce(root)
+
+
+def check_the_notifier_refuses_an_empty_answer():
+    """#310: an empty reason or password field is refused here, out loud.
+
+    The popup's Reject dialog sent a blank reason on and closed - a Rejection
+    whose reason is the whole of what the Storekeeper is told, telling them
+    nothing. Change My Password sent empty fields to the server, which
+    answered "Wrong password" about a password nobody typed. Both now keep
+    the window open and say what is required, and send nothing.
+
+    The negative halves: a typed reason is still sent once and closes the
+    dialog, and filled fields still reach the server.
+    """
+    head("the Notifier refuses an empty answer (#310)")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+    app = NT.NotifierApp()
+    root = app.root
+    app._poll_once = lambda: None
+    txn = {"id": 9, "asset_type": "Laptop", "asset_number": "IT-0009",
+           "serial_number": "SN-9", "asset_model": "", "notes": "",
+           "team_member": "Brian Dawson", "direction": "Out Store",
+           "timestamp": "2026-01-01T10:00:00", "storekeeper": "Storekeeper User"}
+    saved_api = NT.api
+    try:
+        rejected = []
+        dlg = NT.RejectReasonDialog(root, txn, rejected.append)
+        root.update_idletasks()
+        dlg._confirm()
+        root.update()
+        eq("the Reject dialog with an empty reason calls no on_reject",
+           rejected, [])
+        eq("  stays open", bool(dlg.win.winfo_exists()), True)
+        eq("  and says a reason is required",
+           "required" in dlg.hint.cget("text")
+           and dlg.hint.cget("text").startswith("⚠"), True)
+        dlg.reason_var.set("  not mine ")
+        dlg._confirm()
+        root.update()
+        eq("a typed reason is still sent once, stripped", rejected,
+           ["not mine"])
+        eq("  and closes the dialog", bool(dlg.win.winfo_exists()), False)
+
+        sent = []
+
+        class _Refused(object):
+            ok, status_code = False, 401
+
+            def json(self):
+                return {"error": "Wrong password."}
+
+        def _api(method, url, **kw):
+            sent.append(url)
+            return _Refused()
+
+        NT.api = _api
+        own = NT.OwnPasswordWindow(root, "http://127.0.0.1:1", "Brian Dawson")
+        root.update_idletasks()
+        for cur, new, cnf in (("", "", ""), ("old", "", ""),
+                              ("", "newpass1", "newpass1"),
+                              ("old", "newpass1", "")):
+            for e, v in ((own.cur_e, cur), (own.new_e, new),
+                         (own.cnf_e, cnf)):
+                e.delete(0, "end")
+                e.insert(0, v)
+            own._submit()
+            eq("Change My Password with an empty field (%r, %r, %r) makes no "
+               "request" % (cur, new, cnf), sent, [])
+            eq("  and says all fields are required",
+               "All fields are required." in own.err.cget("text"), True)
+        own.new_e.delete(0, "end")
+        own.new_e.insert(0, "newpass1")
+        own.cnf_e.delete(0, "end")
+        own.cnf_e.insert(0, "newpass1")
+        own._submit()
+        eq("filled fields still reach the server", len(sent), 1)
+        own.win.destroy()
+    finally:
+        NT.api = saved_api
     app.running = False
     quiesce(root)
 
@@ -1622,7 +1700,7 @@ def check_the_notifier_leaves_only_through_quit():
 
 
 def check_a_decided_row_names_where_it_was_answered():
-    """`Confirmed (auto)` beside the state, and nothing where there is no
+    """`Confirmed (mobile)` beside the state, and nothing where there is no
     Origin to name (#283).
 
     No window: `_row_values` reads nothing of `self` but `see_all`, and the
@@ -1637,14 +1715,717 @@ def check_a_decided_row_names_where_it_was_answered():
         return NT.DashboardWindow._row_values(
             type("W", (), {"see_all": False})(), row)[5]
 
+    eq("Confirmed from a phone", hist(origin="mobile"), "✓ Confirmed (mobile)")
+    eq("Rejected from a phone",
+       hist(origin="mobile", confirmed=0, rejected=1), "✕ Rejected (mobile)")
     eq("Confirmed by Auto-Approve", hist(origin="auto"), "✓ Confirmed (auto)")
     eq("desktop says nothing", hist(origin="desktop"), "✓ Confirmed")
     eq("NULL says nothing", hist(origin=None), "✓ Confirmed")
     eq("no origin key reads as before", hist(), "✓ Confirmed")
     eq("pending takes no suffix",
-       hist(origin="auto", confirmed=0), "● Pending")
+       hist(origin="mobile", confirmed=0), "● Pending")
     eq("the Storekeeper's list says it too",
-       SK.StorekeeperApp._recent_state({"confirmed": 1, "origin": "auto"})[0],
-       "Confirmed (auto)")
+       SK.StorekeeperApp._recent_state({"confirmed": 1, "origin": "mobile"})[0],
+       "Confirmed (mobile)")
     eq("  and without an origin key, as before",
        SK.StorekeeperApp._recent_state({"confirmed": 1})[0], "Confirmed")
+
+
+def check_the_notifier_sends_its_desktop_session():
+    """The desktop Notifier answers with its own Desktop Session (ADR-0026).
+
+    Driven over a stand-in app rather than a window, so it runs with no
+    display: what is asserted is what reaches the disk and what reaches the
+    wire, and both are below the Tk callbacks.
+
+      - **Logon keeps the token encrypted.** DPAPI at current-user scope, in
+        `desktop_session.dat`, and the plain token is in no file beside the
+        app - not in config.json, not in client.log.
+      - **`Authorization: Bearer` on Confirm, Reject and the Pending read**,
+        and on no other request the poll makes; and on both history reads,
+        the Dashboard's and the left-pending notice's (#301). In the source,
+        the header is asked for by those five and by the two `/auth` calls
+        that end or renew the session, and by nothing else.
+      - **A server from before ADR-0026** answers `/auth/session` 404, and
+        that is a refusal: the open form went with #298.
+      - **A refused session** (401 `session_required`) holds the answer, drops
+        the dead token, opens the logon window once, and the answer is
+        replayed once after the logon.
+      - **Log off** removes the file and tells the server, with the token.
+    """
+    head("the Notifier sends its Desktop Session")
+
+    class _Answer(object):
+        def __init__(self, status, body=None):
+            self.status_code, self._body = status, body
+            self.ok = status < 400
+
+        def json(self):
+            return self._body
+
+    # ── below the window: what a refused session is ──────────────────────
+    eq("401 session_required is held for a logon, in the server's words",
+       NP.classify(_Answer(401, {"error": "Log on again.",
+                                 "code": "session_required"})),
+       (NP.LOGON, "Log on again."))
+    eq("  and kept", NP.held(NP.confirm(1), NP.LOGON, "")["id"], 1)
+    eq("any other 401 is the permanent refusal it was",
+       NP.classify(_Answer(401, {"error": "no", "code": "bad_password"}))[0],
+       NP.REFUSED)
+    run = NP.Flush([NP.confirm(1), NP.confirm(2)])
+    run.took(NP.LOGON, "")
+    eq("one refused session ends the run and says so",
+       (run.next(), run.logon, len(run.remaining())), (None, True, 2))
+
+    class _Root(object):
+        def __init__(self):
+            self.later = []
+
+        def after(self, _ms, fn, *a):
+            self.later.append(fn)
+
+        def winfo_children(self):
+            return []
+
+        def drain(self):
+            todo, self.later[:] = list(self.later), []
+            for fn in todo:
+                fn()
+
+    class _Popups(object):
+        def forget(self):
+            pass
+
+        def departed(self, *_a):
+            return []
+
+        def arrived(self, *_a):
+            return []
+
+    borrow = NT.NotifierApp.__dict__
+
+    class _App(object):
+        server_url = "https://asset-server:8081"
+        _held_said = ""
+        _current_popup = None
+        tray_icon = None
+
+        def __init__(self):
+            self.root = _Root()
+            self.popups = _Popups()
+            self.current_user = "Brian Dawson"
+            self.cfg = {"client_id": "client-checks", "setup_complete": True,
+                        "current_user": "Brian Dawson",
+                        "server_url": self.server_url}
+            self._cmd_queue = []
+            self._logon_asked = False
+            self.wizard = 0
+
+        def _show_setup_wizard(self):
+            self.wizard += 1
+
+        def _dismiss(self, _tid):
+            pass
+
+        _answers_load = borrow["_answers_load"]
+        _answers_save = borrow["_answers_save"]
+        _answers_add = borrow["_answers_add"]
+        _send_answer = borrow["_send_answer"]
+        _flush_answers = borrow["_flush_answers"]
+        _answer = borrow["_answer"]
+        _logon_again = borrow["_logon_again"]
+        _open_session = borrow["_open_session"]
+        _log_off = borrow["_log_off"]
+        _poll_once = borrow["_poll_once"]
+        _say_answered_elsewhere = borrow["_say_answered_elsewhere"]
+
+        def _show_notice(self, _text):
+            pass
+
+    calls, bodies, routes = [], [], {}
+
+    def wire(method, url, *_a, **kw):
+        path = url.split("8081", 1)[-1]
+        calls.append((method, path, dict(kw.get("headers") or {})))
+        bodies.append(kw.get("json"))
+        for prefix, answers in routes.items():
+            if path.startswith(prefix) and answers:
+                nxt = answers.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return nxt
+        raise OSError("client-checks: nothing answers %s" % path)
+
+    def reset(**answers):
+        del calls[:]
+        del bodies[:]
+        routes.clear()
+        routes.update(answers)
+
+    def bearer(path_prefix):
+        return [h.get("Authorization", "") for m, p, h in calls
+                if p.startswith(path_prefix)]
+
+    def on_disk(needle):
+        """Every file beside the app that holds `needle` in the plain."""
+        out = []
+        for name in os.listdir(STAGE):
+            full = os.path.join(STAGE, name)
+            if os.path.isfile(full):
+                with io.open(full, "rb") as f:
+                    if needle.encode("utf-8") in f.read():
+                        out.append(name)
+        return out
+
+    def clean():
+        for p in (NT.SESSION_PATH, NT.ANSWER_BUFFER_PATH):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    real = NT.api, C.api, NT.save_config
+    token = "tok-" + "7" * 40
+    session_gone = {"error": "Log on again.", "code": "session_required"}
+    try:
+        NT.api = C.api = wire
+        NT.save_config = lambda cfg: None
+        clean()
+
+        # ── logon keeps an encrypted token, and no plaintext copy ────────
+        app = _App()
+        reset(**{"/auth/session": [_Answer(200, {"token": token,
+                                                 "member": "Brian Dawson",
+                                                 "member_id": 2})]})
+        said = app._open_session(app.server_url, "Brian Dawson", "pw")
+        eq("logon asks /auth/session once, with no session to send",
+           bearer("/auth/session"), [""])
+        eq("  with the name, the password and this Client's client_id",
+           (sorted(bodies[0]), bodies[0]["name"], bool(bodies[0]["client_id"])),
+           (["client_id", "name", "password"], "Brian Dawson", True))
+        eq("  and keeps what it was given", (said, NT._session_token()),
+           ("", token))
+        eq("  in a file of its own", os.path.exists(NT.SESSION_PATH), True)
+        eq("  with no plaintext copy anywhere beside the app",
+           on_disk(token), [])
+
+        # ── the header on the three, and on nothing else ─────────────────
+        reset(**{"/confirm/": [_Answer(200, {})],
+                 "/reject/": [_Answer(200, {})],
+                 "/pending/": [_Answer(200, [])]})
+        app._send_answer(NP.confirm(7))
+        app._send_answer(NP.reject(8, "wrong"))
+        app._poll_once()
+        want = "Bearer %s" % token
+        eq("Confirm carries the Desktop Session", bearer("/confirm/"), [want])
+        eq("Reject carries it", bearer("/reject/"), [want])
+        eq("the Pending read carries it", bearer("/pending/"), [want])
+        eq("  and no other request the poll made does",
+           [p for m, p, h in calls if "Authorization" in h
+            and not p.startswith(("/confirm/", "/reject/", "/pending/"))],
+           [])
+
+        # ── and on both history reads (#301) ──────────────────────────────
+        class _Label(object):
+            def config(self, **_kw):
+                pass
+
+        class _Dash(object):
+            server_url = app.server_url
+            current_user = "Brian Dawson"
+            see_all = False
+            status_dot = status_lbl = note = _Label()
+            stat_lbls = {"confirmed": _Label(), "rejected": _Label()}
+            _load = NT.DashboardWindow.__dict__["_load"]
+
+            def _paint_queue(self):
+                pass
+
+            def _paint_table(self):
+                pass
+
+        reset(**{"/transactions": [_Answer(200, []), _Answer(200, [])]})
+        _Dash()._load()
+        dash = _Dash()
+        dash.see_all = True
+        dash._load()
+        eq("the Dashboard's history read carries it, with member= or without",
+           bearer("/transactions"), [want, want])
+        reset(**{"/transactions": [_Answer(200, [])]})
+        app._say_answered_elsewhere(7)
+        del app.root.later[:]   # the notice itself, which needs a window
+        eq("the left-pending notice's history read carries it",
+           bearer("/transactions"), [want])
+
+        tree = ast.parse(SRC["notifier_app.py"])
+        where = _enclosing_functions(tree)
+        asked = sorted({where.get(n) for n in ast.walk(tree)
+                        if isinstance(n, ast.Call)
+                        and isinstance(n.func, ast.Name)
+                        and n.func.id == "_session_header"})
+        eq("in the source, only the five and the two /auth calls ask for it",
+           asked, ["_load", "_log_off", "_poll_once",
+                   "_say_answered_elsewhere", "_send_answer", "_submit"])
+
+        # ── a server from before ADR-0026 ────────────────────────────────
+        clean()
+        reset(**{"/auth/session": [_Answer(404, {})]})
+        said = app._open_session(app.server_url, "Brian Dawson", "pw")
+        eq("a 404 on /auth/session is a refusal, and keeps no token",
+           (said, os.path.exists(NT.SESSION_PATH)),
+           ("Refused (404).", False))
+
+        reset(**{"/auth/session": [_Answer(429, {"error": "Locked.",
+                                                 "code": "locked"})]})
+        eq("a refusal is handed back in the server's words",
+           app._open_session(app.server_url, "Brian Dawson", "pw"), "Locked.")
+
+        # ── a refused session holds, asks for a logon, replays once ──────
+        clean()
+        app = _App()
+        NT._session_save(token)
+        reset(**{"/confirm/": [_Answer(401, session_gone)]})
+        app._answer(NP.confirm(21), "transaction.confirmed")
+        app.root.drain()
+        held = [e["id"] for e in app._answers_load()]
+        eq("a 401 session_required holds the Confirm", held, [21])
+        eq("  drops the token that opens nothing",
+           os.path.exists(NT.SESSION_PATH), False)
+        eq("  and opens the logon window", app.wizard, 1)
+
+        reset(**{"/confirm/": [_Answer(401, session_gone)],
+                 "/pending/": [_Answer(401, session_gone)]})
+        app._poll_once()
+        app.root.drain()
+        eq("a second refusal before the logon does not open it again",
+           (app.wizard, [e["id"] for e in app._answers_load()]), (1, [21]))
+
+        reset(**{"/auth/session": [_Answer(200, {"token": token})]})
+        app._open_session(app.server_url, "Brian Dawson", "pw")
+        reset(**{"/confirm/": [_Answer(200, {}), _Answer(200, {})]})
+        app._flush_answers()
+        app._flush_answers()
+        eq("after the logon the held Confirm is replayed once, with the "
+           "new session", bearer("/confirm/"), [want])
+        eq("  and leaves the queue", app._answers_load(), [])
+
+        # ── Log off ──────────────────────────────────────────────────────
+        reset(**{"/auth/logout": [_Answer(200, {"status": "ok"})]})
+        app._log_off()
+        app.root.drain()
+        eq("Log off removes the token file",
+           os.path.exists(NT.SESSION_PATH), False)
+        for _ in range(40):
+            if calls:
+                break
+            time.sleep(0.05)
+        eq("  and tells the server, with the session it is ending",
+           bearer("/auth/logout"), [want])
+
+        reset()
+        app._log_off()
+        app.root.drain()
+        time.sleep(0.1)
+        eq("Log off holding no session tells the server nothing", calls, [])
+    finally:
+        NT.api, C.api, NT.save_config = real
+        clean()
+
+
+def check_a_logon_keeps_the_session_it_opened():
+    """A Log on keeps the Desktop Session it has just opened (#305).
+
+    The bug: `finish()` applied the new config, which started a poll, and only
+    then asked `/auth/session`. That poll went out with no session, its 401
+    reached `_logon_again`, and the logon window came back - sometimes after
+    the new session was stored, which it then forgot.
+
+    Driven through the real logon window and the real `_poll_once`, on real
+    threads: a stand-in run on one thread would serialise the very race this is
+    about. The server is stubbed - `/auth/session` takes its time, and
+    `/pending/` refuses, slowly, any request not carrying the session it
+    issued - and a poller hammers while the Log on is in flight.
+
+      - **Plain path**: no logon window asked for again, and the token stored.
+      - **Forced path** (a Temporary Own Password): the same, the session
+        being asked for once the replacement is made.
+      - **Negative halves**: the poll really did go out with no session while
+        the Log on was in flight; a form closed without a change lets the
+        refusal put the logon back; and a session the server really refused
+        is still forgotten (ADR-0026).
+    """
+    head("a Notifier Log on keeps the Desktop Session it opened")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    class _Answer(object):
+        def __init__(self, status, body=None):
+            self.status_code, self._body = status, body
+            self.ok = status < 400
+
+        def json(self):
+            return self._body
+
+    token = "tok-" + "5" * 40
+    want = "Bearer %s" % token
+    session_gone = {"error": "Log on again.", "code": "session_required"}
+    refused, shown, stop, revoked, armed = [], [], [], [], []
+
+    def wire(_method, url, *_a, **kw):
+        # Whatever server URL the staged config holds: the path is the route.
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
+        sent = dict(kw.get("headers") or {}).get("Authorization", "")
+        if path.startswith("/auth/session"):
+            time.sleep(0.3)     # the server taking its time: the poll's window
+            return _Answer(200, {"token": token})
+        if path.startswith("/auth/change_password"):
+            return _Answer(200, {})
+        if path.startswith("/pending/"):
+            # Unarmed, the app's own poll loop - which ticks on its own
+            # clock - is answered with nothing to do and no refusal.
+            if armed and (sent != want or revoked):
+                refused.append(sent)
+                time.sleep(0.15)    # still in flight as the session lands
+                return _Answer(401, session_gone)
+            return _Answer(200, [])
+        raise OSError("client-checks: nothing answers %s" % path)
+
+    def hammer():
+        # `_poll_loop` at its fastest, while the Log on is in flight.
+        while not stop:
+            if getattr(app, "_logon_busy", True):
+                try:
+                    app._poll_once()
+                except Exception:
+                    pass
+            time.sleep(0.02)
+
+    def pump(secs):
+        end = time.time() + secs
+        while time.time() < end:
+            root.update_idletasks()
+            root.update()
+            time.sleep(0.02)
+
+    def clean():
+        try:
+            os.remove(NT.SESSION_PATH)
+        except OSError:
+            pass
+
+    def own_password_window():
+        return [w for w in widgets(root) if isinstance(w, tk.Toplevel)
+                and w.winfo_exists() and w.title() == "Change My Password"]
+
+    # Stubbed before the app is built: its poll loop starts in __init__.
+    names = ("verify_password", "save_config", "api", "resolve_server_url",
+             "sync_server_cert", "ship_log", "checkin")
+    real = dict((n, getattr(NT, n)) for n in names)
+    real_info = NT.messagebox.showinfo
+    real_capi = C.api
+    NT.api = C.api = wire
+    NT.save_config = lambda cfg: None
+    NT.resolve_server_url = lambda *a, **k: (None, None)
+    NT.sync_server_cert = lambda *a, **k: None
+    NT.ship_log = lambda *a, **k: None
+    NT.checkin = lambda *a, **k: []
+    NT.messagebox.showinfo = lambda *a, **k: None
+    try:
+        app = NT.NotifierApp()
+    except Exception:
+        for n, v in real.items():
+            setattr(NT, n, v)
+        NT.messagebox.showinfo = real_info
+        C.api = real_capi
+        raise
+    root = app.root
+    root.deiconify()
+    root.update_idletasks()
+    root.update()
+    real_wizard = app._show_setup_wizard
+    real_cfg = dict(app.cfg)
+
+    def logon(answer, then=None):
+        """Log on through the window while a poller hammers; then `then`."""
+        del refused[:]
+        del shown[:]
+        del stop[:]
+        clean()
+        # Read back as well as `shown`: a poll worker's root.after raises
+        # with no mainloop running, so the window it asks for never comes
+        # here - `_logon_asked` is set before it is asked (#305).
+        app._logon_asked = False
+        NT.verify_password = lambda *a, **k: answer
+        app.cfg["setup_complete"] = False
+        wins = opened(tk, root, "the logon window", real_wizard)
+        if not wins:
+            return
+        win = wins[-1]
+        pw = [x for x in widgets(win) if x.winfo_class() == "Entry"
+              and x.cget("show")]
+        if not pw:
+            bad("the logon window has no masked password field")
+            close(root, wins)
+            return
+        pw[0].insert(0, "the one they typed")
+        app._show_setup_wizard = lambda: shown.append(1)
+        armed.append(1)
+        poller = threading.Thread(target=hammer, daemon=True)
+        poller.start()
+        try:
+            for c in controls(tk, win):
+                if c.winfo_class() == "Button" and "Log on" in c.cget("text"):
+                    c.invoke()
+                    break
+            pump(0.6)
+            if then is not None:
+                then()
+            pump(0.6)
+        finally:
+            stop.append(1)
+            poller.join(2)
+            pump(0.3)
+            del armed[:]
+            close(root, [w for w in wins if w.winfo_exists()]
+                 + own_password_window())
+            app._show_setup_wizard = real_wizard
+
+    try:
+        # ── the plain path ───────────────────────────────────────────────
+        logon({"valid": True, "admin": False, "permissions": []})
+        eq("a poll went out with no session while the Log on was in flight",
+           "" in refused, True)
+        eq("  and the Log on asks for no logon window again",
+           (shown, app._logon_asked), ([], False))
+        eq("  and keeps the session it opened",
+           (os.path.exists(NT.SESSION_PATH), NT._session_token()),
+           (True, token))
+        eq("  and is no longer in flight", app._logon_busy, False)
+
+        # ── a session the server really refused is still forgotten ───────
+        app._show_setup_wizard = lambda: shown.append(1)
+        armed.append(1)
+        revoked.append(1)
+        app._poll_once()
+        pump(0.2)
+        del revoked[:]
+        del armed[:]
+        app._show_setup_wizard = real_wizard
+        eq("a refusal of the session held still forgets it and asks again",
+           (os.path.exists(NT.SESSION_PATH), len(shown)), (False, 1))
+        app._logon_asked = False
+
+        # ── the forced path: a Temporary Own Password ───────────────────
+        temp = {"valid": True, "admin": False, "permissions": [],
+                "must_change_password": True}
+
+        def replace():
+            forms = own_password_window()
+            if not forms:
+                bad("no Change My Password window opened on the forced path")
+                return
+            boxes = [x for x in widgets(forms[0])
+                     if x.winfo_class() == "Entry"]
+            boxes[1].insert(0, "their own now")
+            boxes[2].insert(0, "their own now")
+            for c in controls(tk, forms[0]):
+                if (c.winfo_class() == "Button"
+                        and "Change Password" in c.cget("text")):
+                    c.invoke()
+                    break
+        logon(temp, replace)
+        eq("the forced path asks for no logon window again either",
+           (shown, app._logon_asked), ([], False))
+        eq("  and keeps the session asked for with the new password",
+           (os.path.exists(NT.SESSION_PATH), NT._session_token()),
+           (True, token))
+        eq("  and is no longer in flight", app._logon_busy, False)
+
+        # ── the replacement form closed without a change ─────────────────
+        app._logon_asked = False
+
+        def walk_away():
+            for w in own_password_window():
+                w.destroy()
+        logon(temp, walk_away)
+        eq("a form closed without a change ends the Log on in flight",
+           app._logon_busy, False)
+        eq("  and the refusal that follows asks for the logon again",
+           (app._logon_asked, os.path.exists(NT.SESSION_PATH)), (True, False))
+    finally:
+        for n, v in real.items():
+            setattr(NT, n, v)
+        NT.messagebox.showinfo = real_info
+        C.api = real_capi
+        app._show_setup_wizard = real_wizard
+        app.cfg.clear()
+        app.cfg.update(real_cfg)
+        clean()
+    app.running = False
+    quiesce(root)
+
+
+def check_a_held_answer_refused_after_a_logon_keeps_its_session():
+    """A held answer refused after a Log on landed keeps its session (#305).
+
+    The flush runs first in `_poll_once`, and each held answer it sends can be
+    refused. One sent with no session while a Log on was in flight, whose 401
+    comes back only after the Log on stored its session and stopped being in
+    flight, is a refusal of the session it carried, not of the one now held.
+    Driven through the real logon window, plain path, with the flush on a real
+    thread held at the server until `finish()` has returned: no logon window
+    asked for again, and the token kept.
+    """
+    head("a held answer refused after a Notifier Log on keeps its session")
+    tk = tk_or_skip()
+    if tk is None:
+        return
+
+    class _Answer(object):
+        def __init__(self, status, body=None):
+            self.status_code, self._body = status, body
+            self.ok = status < 400
+
+        def json(self):
+            return self._body
+
+    token = "tok-" + "6" * 40
+    session_gone = {"error": "Log on again.", "code": "session_required"}
+    entered, release = threading.Event(), threading.Event()
+    blocked, shown = [], []
+
+    def wire(_method, url, *_a, **kw):
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
+        sent = dict(kw.get("headers") or {}).get("Authorization", "")
+        if path.startswith("/auth/session"):
+            return _Answer(200, {"token": token})
+        if path.startswith("/confirm/") and not sent:
+            # Sent with no session: held at the server until the Log on has
+            # landed, and then refused.
+            blocked.append(1)
+            entered.set()
+            release.wait(5)
+            return _Answer(401, session_gone)
+        if path.startswith("/confirm/"):
+            return _Answer(200, {})
+        if path.startswith("/pending/"):
+            return _Answer(200, [])
+        raise OSError("client-checks: nothing answers %s" % path)
+
+    def clean():
+        for p in (NT.SESSION_PATH, NT.ANSWER_BUFFER_PATH):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    names = ("verify_password", "save_config", "api", "resolve_server_url",
+             "sync_server_cert", "ship_log", "checkin")
+    real = dict((n, getattr(NT, n)) for n in names)
+    real_info = NT.messagebox.showinfo
+    real_capi = C.api
+    NT.api = C.api = wire
+    NT.save_config = lambda cfg: None
+    NT.resolve_server_url = lambda *a, **k: (None, None)
+    NT.sync_server_cert = lambda *a, **k: None
+    NT.ship_log = lambda *a, **k: None
+    NT.checkin = lambda *a, **k: []
+    NT.messagebox.showinfo = lambda *a, **k: None
+    NT.verify_password = lambda *a, **k: {"valid": True, "admin": False,
+                                          "permissions": []}
+    try:
+        app = NT.NotifierApp()
+    except Exception:
+        for n, v in real.items():
+            setattr(NT, n, v)
+        NT.messagebox.showinfo = real_info
+        C.api = real_capi
+        raise
+    root = app.root
+    root.deiconify()
+    root.update_idletasks()
+    root.update()
+    real_wizard = app._show_setup_wizard
+    real_cfg = dict(app.cfg)
+    flush = None
+    wins = []
+    try:
+        clean()
+        app._logon_asked = False
+        app.current_user = app.current_user or "Brian Dawson"
+        app._answers_add(NT.notifier_pending.confirm(305))
+        app.cfg["setup_complete"] = False
+        wins = opened(tk, root, "the logon window", real_wizard)
+        if not wins:
+            return
+        win = wins[-1]
+        pw = [x for x in widgets(win) if x.winfo_class() == "Entry"
+              and x.cget("show")]
+        if not pw:
+            bad("the logon window has no masked password field")
+            return
+        pw[0].insert(0, "the one they typed")
+        app._show_setup_wizard = lambda: shown.append(1)
+        # The flush goes out first, with no session, and waits at the server.
+        flush = threading.Thread(target=app._poll_once, daemon=True)
+        flush.start()
+        eq("the held answer went out with no session", entered.wait(5), True)
+        for c in controls(tk, win):
+            if c.winfo_class() == "Button" and "Log on" in c.cget("text"):
+                c.invoke()
+                break
+        eq("the Log on landed before the refusal came back",
+           (app._logon_busy, NT._session_token()), (False, token))
+        release.set()
+        flush.join(5)
+        root.update_idletasks()
+        root.update()
+        eq("  and that refusal asks for no logon window again",
+           (shown, app._logon_asked), ([], False))
+        eq("  and keeps the session the Log on opened",
+           (os.path.exists(NT.SESSION_PATH), NT._session_token()),
+           (True, token))
+        eq("  and the answer went out with no session once",
+           len(blocked), 1)
+    finally:
+        release.set()
+        if flush is not None:
+            flush.join(5)
+        close(root, [w for w in wins if w.winfo_exists()])
+        for n, v in real.items():
+            setattr(NT, n, v)
+        NT.messagebox.showinfo = real_info
+        C.api = real_capi
+        app._show_setup_wizard = real_wizard
+        app.cfg.clear()
+        app.cfg.update(real_cfg)
+        clean()
+    app.running = False
+    quiesce(root)
+
+
+def check_the_notifier_popups_wait_behind_the_logon_window():
+    """Source, and about an order: the popup queue asks whether the logon
+    window is up before it offers anything (ADR-0026). An answer given while
+    it is up would go out with no Desktop Session and be held anyway."""
+    head("the Notifier's popups wait behind the logon window")
+
+    tree = ast.parse(SRC["notifier_app.py"])
+    fn = [n for n in ast.walk(tree)
+          if isinstance(n, ast.FunctionDef) and n.name == "_show_next_popup"]
+    eq("the popup queue is there", len(fn), 1)
+    guard_at = next_at = None
+    for node in ast.walk(fn[0]):
+        if (isinstance(node, ast.If) and isinstance(node.test, ast.Attribute)
+                and node.test.attr == "_logon_open"):
+            guard_at = node.lineno
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "next" and next_at is None):
+            next_at = node.lineno
+    eq("it asks whether the logon window is up",
+       guard_at is not None, True)
+    eq("  before it takes the next Transaction",
+       guard_at is not None and next_at is not None and guard_at < next_at,
+       True)

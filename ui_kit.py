@@ -1457,9 +1457,6 @@ class Pill(object):
     def pack_forget(self):
         self.cv.pack_forget()
 
-    def grid_forget(self):
-        self.cv.grid_forget()
-
     def place_forget(self):
         self.cv.place_forget()
 
@@ -1642,11 +1639,10 @@ def row_of(parent, specs, kind="toolbar", h=None, gap=None, report=None,
 #: proportion of this shape was settled.
 LIST_W = 420
 
-#: The row, the section cell, the direction gutter and the selection mark. They
+#: The section cell, the direction gutter and the selection mark. They
 #: are here rather than inside the three classes because they have to agree
 #: with each other: the mark and the gutter are two marks on one leading edge,
 #: and a 3px mark beside a 3px gutter is a row with two gutters on it.
-ROW_H = 54
 SECTION_H = 38
 GUTTER_W = 3
 MARK_W = 2

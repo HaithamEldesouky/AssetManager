@@ -87,7 +87,8 @@ def check_a_configured_database_is_the_one_that_is_used():
     c = mod.app.test_client()
     eq("/health counts the moved database's records",
        c.get("/health").get_json().get("total"), 2)
-    eq("/transactions reads it too", len(c.get("/transactions").get_json()), 2)
+    eq("/transactions reads it too", len(c.get("/transactions", headers={"Authorization": "Bearer %s" % mod.server_mobile._issue(
+           mod.server_mobile.NO_MEMBER, "storekeeper", client_id="STORE-1")}).get_json()), 2)
 
     # Only the database moves. The lookup sheet, the certificate and both
     # config files are part of the install, not of the data - a half-moved

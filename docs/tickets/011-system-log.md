@@ -32,7 +32,7 @@ table itself and `client_commands`.
    console action, every client command issued and collected, and each app's start/stop.
    **Never the passwords themselves**, and nothing that is already a row somewhere.
 
-## DECIDED (David Foster, on the ticket)
+## DECIDED (David, on the ticket)
 
 **Clients do both: they ship their logs to the server AND keep a local log.** Questions 2
 is answered; 1 and 3 still need an answer from whoever implements this, within that.

@@ -10,7 +10,7 @@ import io
 import os
 import re
 
-from server_checks.stage import (M, SRC_ALL, _clear_log, _log_rows,
+from server_checks.stage import (DS, SK, M, SRC_ALL, _clear_log, _log_rows,
                                  _no_maintenance, add_txn, eq, fresh_db, head,
                                  txn)
 
@@ -76,7 +76,7 @@ def check_a_write_is_refused_while_a_backup_runs():
 
     try:
         M._maintenance_enter("a backup")
-        r = c.post("/confirm/%d" % tid)
+        r = c.post("/confirm/%d" % tid, headers=DS("Brian Dawson"))
         eq("a write is refused", r.status_code, 503)
         body = r.get_json() or {}
         eq("  and says why in a code the client can read",
@@ -86,7 +86,7 @@ def check_a_write_is_refused_while_a_backup_runs():
         eq("  and names when the hold started", bool(body.get("since")), True)
         eq("the Transaction was not confirmed", txn(db, tid)["confirmed"], 0)
 
-        eq("a read carries on", c.get("/transactions").status_code, 200)
+        eq("a read carries on", c.get("/transactions", headers=SK()).status_code, 200)
         eq("  including the one every client resolves the server with",
            c.get("/health").status_code, 200)
         # Answered rather than held: it refuses the wrong password, which is
@@ -98,7 +98,7 @@ def check_a_write_is_refused_while_a_backup_runs():
         M._maintenance_leave()
         _no_maintenance()
 
-    r = c.post("/confirm/%d" % tid)
+    r = c.post("/confirm/%d" % tid, headers=DS("Brian Dawson"))
     eq("the write goes through once the hold is off", r.status_code, 200)
     eq("  and the Transaction is confirmed", txn(db, tid)["confirmed"], 1)
 
@@ -194,7 +194,7 @@ def check_a_state_file_that_cannot_be_read_means_no_maintenance():
             f.write(text)
         eq("%s means no maintenance" % label, M._maintenance_state(), None)
     eq("  so a write still goes through",
-       c.post("/confirm/%d" % tid).status_code, 200)
+       c.post("/confirm/%d" % tid, headers=DS("Brian Dawson")).status_code, 200)
     _no_maintenance()
 
 

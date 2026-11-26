@@ -7,9 +7,10 @@ server_checks.stage, which builds the one staging tree at import.
 """
 import ast
 import inspect
+import sqlite3
 from datetime import datetime, timedelta
 
-from server_checks.stage import (M, SRC_ALL, SRC_TXN_ALL, _admin,
+from server_checks.stage import (SK, M, SRC_ALL, SRC_TXN_ALL, _admin,
                                  _blank_lookup, _code, _stub_lookup, add_txn,
                                  bad, eq, fresh_db, head, log_rows, ok, txn)
 
@@ -402,6 +403,62 @@ def check_a_correction_refuses_nonsense():
        ("NS-1", "Brian Dawson", "Out Store", "2026-09-01T08:00:00", 0))
 
 
+def check_a_transaction_names_a_real_direction_and_engineer():
+    """#307: neither door writes a direction or an Engineer that is not real.
+
+    `/stats` counts on 'Out Store', so any other direction is Pending forever
+    and counted nowhere; and no Notifier polls for a name nobody holds, so
+    such a row is never answered. A correction checks the Engineer only when
+    it changes it - one removed after the row was written must not block
+    correcting the notes.
+    """
+    head("a Transaction names a real direction and a real Engineer")
+    db = fresh_db()
+    _blank_lookup()
+    _admin()
+    c = M.app.test_client()
+
+    r = c.post("/transactions", headers=SK(), json={
+        "team_member": "Brian Dawson", "direction": "Sideways",
+        "asset_number": "RD-1"})
+    eq("POST /transactions with Sideways is refused",
+       (r.status_code, r.get_json().get("code")), (400, "bad_direction"))
+
+    r = c.post("/transactions", headers=SK(), json={
+        "team_member": "Nobody Here", "direction": "Out Store",
+        "asset_number": "RD-2"})
+    eq("POST /transactions naming nobody is refused",
+       (r.status_code, r.get_json().get("code")), (400, "bad_member"))
+    eq("  and the refusal names the name sent",
+       "Nobody Here" in (r.get_json().get("error") or ""), True)
+
+    r = c.post("/transactions", headers=SK(), json={
+        "team_member": "carol EVANS", "direction": "In Store",
+        "asset_number": "RD-3"})
+    eq("an Engineer's name in another case is accepted", r.status_code, 201)
+    eq("  and stored in the Engineer's spelling",
+       txn(db, r.get_json()["id"])["team_member"], "Carol Evans")
+
+    tid = add_txn(db, asset_number="RD-4", team_member="Brian Dawson")
+    payload, status = M._modify_transaction(tid, {"team_member": "Nobody Here"})
+    eq("a correction to an unknown Engineer is refused",
+       (status, payload.get("code")), (400, "bad_member"))
+    eq("  and the row still names the old one",
+       txn(db, tid)["team_member"], "Brian Dawson")
+
+    # The negative half: a row whose Engineer has since gone is still
+    # correctable in every field but the Engineer.
+    gone = add_txn(db, asset_number="RD-5", team_member="Brian Dawson")
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM team_members WHERE name=?", ("Brian Dawson",))
+    conn.commit()
+    conn.close()
+    payload, status = M._modify_transaction(gone, {"notes": "fixed"})
+    eq("a correction leaving a removed Engineer in place succeeds",
+       status, 200)
+    eq("  and the notes moved", txn(db, gone)["notes"], "fixed")
+
+
 def check_the_modify_dialog_is_shaped_right():
     """A source check: the dialog cannot be opened from here.
 
@@ -475,3 +532,60 @@ def check_the_modify_dialog_is_shaped_right():
             bad("_modify_transaction mentions %s - a correction must not "
                 "confirm anything" % banned)
     ok("the helper cannot confirm a row")
+
+
+def check_a_correction_is_held_to_the_sheets_type():
+    """#308: a changed Asset Type is held to the sheet, and `changed` says
+    what moved.
+
+    A type-only correction skipped rule 6 and saved "Spaceship"; and an
+    identifier edit the sheet resolved back to the row's own values answered
+    200 as if it had saved something, so both windows closed as corrected.
+    """
+    head("a correction is held to the sheet's Asset Type (#308)")
+    db = fresh_db()
+    _admin()
+    _stub_lookup([("3100", "SN-310", "Screen", "Dell U2419H")])
+    tid = add_txn(db, asset_number="3100", serial_number="SN-310",
+                  asset_type="Screen", asset_model="Dell U2419H")
+
+    payload, status = M._modify_transaction(tid, {"asset_type": "Spaceship"})
+    eq("a type-only correction to a type the sheet does not give is refused",
+       (status, payload.get("code")), (400, "bad_type"))
+    eq("  and the refusal names the sheet's type",
+       "Screen" in (payload.get("error") or ""), True)
+    eq("  and nothing was written", txn(db, tid)["asset_type"], "Screen")
+
+    # The negative half: the sheet's own type is accepted.
+    payload, status = M._modify_transaction(tid, {"asset_type": "Screen",
+                                                  "notes": "same type"})
+    eq("a correction carrying the sheet's own type is accepted", status, 200)
+    eq("  and `changed` names what moved", payload.get("changed"), ["notes"])
+
+    # An identifier edit the sheet resolves back to the row's own spelling.
+    payload, status = M._modify_transaction(tid, {"serial_number": "sn-310"})
+    eq("an identifier edit the sheet reverts is still a 200", status, 200)
+    eq("  whose `changed` is empty", payload.get("changed"), [])
+    eq("  and the row keeps the sheet's spelling",
+       txn(db, tid)["serial_number"], "SN-310")
+
+    # A row whose asset the sheet does not hold is not checked: there is no
+    # sheet type to hold it to, as creation skips an empty sheet.
+    off = add_txn(db, asset_number="OFF-1", serial_number="",
+                  asset_type="Screen")
+    payload, status = M._modify_transaction(off, {"asset_type": "Laptop"})
+    eq("an asset the sheet does not hold takes a typed type",
+       (status, payload.get("changed")), (200, ["asset_type"]))
+
+    # `changed` is every column that moved, not only those the log line had
+    # room to name.
+    _blank_lookup()
+    long_one = add_txn(db, asset_number="LG-1", serial_number="s" * 200,
+                       notes="a" * 200, timestamp="2026-09-01T08:00:00")
+    payload, status = M._modify_transaction(
+        long_one, {"serial_number": "t" * 200, "notes": "b" * 200,
+                   "direction": "In Store",
+                   "timestamp": "2026-09-02T08:00:00"})
+    eq("a correction too long for the log line still lists every column",
+       (status, sorted(payload.get("changed") or [])),
+       (200, ["direction", "notes", "serial_number", "timestamp"]))

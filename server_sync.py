@@ -5,15 +5,15 @@ The one-directional read of another system's asset list and the reconcile
 that folds it into the Assets register (`_sync_cfg`, `_sync_url`,
 `_sync_fetch`, `_sync_keys`, `_sync_mapping`, `_sync_rows`,
 `_sync_reconcile`, `_sync_summary`, `_sync_names`, `_sync_run`,
-`_sync_last_run` and `_sync_loop`), with the three wrappers that name
+`_sync_last_run` and `_sync_tick`), with the three wrappers that name
 `sync_secret.dat` (`_sync_secret_set`, `_sync_secret_get`,
 `_sync_secret_stored`).
 
 Lifted out of `server.py` by #225 unchanged - the second of the six
 clusters 046 (#220) named and left in it, behind `server_mail.py`. Not
 tidiness: no route here reaches any of it, `server_gui.py`'s Asset Sync
-window calls all of it as `S.<name>`, `_start_background_jobs` starts
-`_sync_loop`, and `tools/server-checks.py` drives five check groups
+window calls all of it as `S.<name>`, `_start_background_jobs` runs
+`_sync_tick` every minute, and `tools/server-checks.py` drives five check groups
 against a stubbed opener rather than a host on the network - the cluster
 already had an adapter and a gate reaching it the same way before there
 was a module to name it.
@@ -38,6 +38,9 @@ over through `bind()`, handed rather than imported back for the reason
 `server_cert.py`'s docstring gives - `server.py` runs as `__main__` under
 `applaunch`'s `runpy.run_path`, so `from server import get_db` would
 execute the whole server a second time rather than reach the one running.
+Since #319 `_log_event`, `_load_assets`, `_save_asset` and the import
+mapping are imported from `server_log`, `register_assets` and
+`server_lookup` instead: they are siblings' names, not `server.py`'s.
 
 `_secret_set` and `_secret_get` are the pair #224 deliberately left
 behind: the mail relay's stored password (ADR-0013) was their first caller
@@ -66,31 +69,31 @@ import urllib.request
 # (103). Imported directly, as `server_lookup.py` takes it.
 from register_assets import _asset_shape_error
 
+# Siblings' names, imported from the modules that define them since #319
+# rather than handed over by server.py, which only imported them to pass them
+# on: the Assets register's reader and writer, the import mapping
+# server_lookup.py decides a column by, and the System Log's writer and its
+# connection timeout.
+from register_assets import _load_assets, _save_asset
+from server_log import _LOG_DB_TIMEOUT, _log_event
+from server_lookup import (_IMPORT_FIELDS, _IMPORT_LABELS,
+                           _check_import_mapping, _map_import_columns)
+
 # Handed over by server.py's bind() below, before anything here is called.
 # Named exactly as server.py names them, so the code moved in reads there
 # and here as one thing. `_db_path` is the exception and is named for what
 # it is: a reader of that name rather than a copy of it.
 APP_VERSION = None
 SYNC_SECRET_PATH = None
-_IMPORT_FIELDS = None
-_IMPORT_LABELS = None
-_LOG_DB_TIMEOUT = None
-_check_import_mapping = None
 _db_path = None
-_load_assets = None
 _load_server_cfg = None
-_log_event = None
-_map_import_columns = None
-_save_asset = None
 _secret_get = None
 _secret_set = None
 get_db = None
 
 
-def bind(*, app_version, check_import_mapping, db_path, get_db,
-         import_fields, import_labels, load_assets, load_server_cfg,
-         log_db_timeout, log_event, map_import_columns, save_asset,
-         secret_get, secret_set, sync_secret_path):
+def bind(*, app_version, db_path, get_db, load_server_cfg, secret_get,
+         secret_set, sync_secret_path):
     """Give this module everything it reads out of server.py. Called once.
 
     Keyword-only and exhaustive, the same contract `server_cert.bind()`,
@@ -102,7 +105,8 @@ def bind(*, app_version, check_import_mapping, db_path, get_db,
     Two of the fifteen are `_secret_set` and `_secret_get`, the generic
     stored-secret pair #224 left in `server.py` because this credential is
     their second caller. One is `db_path`, a callable rather than the path
-    it reads, for the reason the module docstring gives.
+    it reads, for the reason the module docstring gives. Seven since #319,
+    which took the eight siblings' names off the list and imports them above.
 
     Called from `server.py` beside `server_mail.bind()` rather than in the
     block that binds the registers, because those two secret helpers are
@@ -115,22 +119,13 @@ def bind(*, app_version, check_import_mapping, db_path, get_db,
     imports a second, and it gives each staged copy a `server_sync` of its
     own.
     """
-    global APP_VERSION, SYNC_SECRET_PATH, _IMPORT_FIELDS, _IMPORT_LABELS
-    global _LOG_DB_TIMEOUT, _check_import_mapping, _db_path, _load_assets
-    global _load_server_cfg, _log_event, _map_import_columns, _save_asset
+    global APP_VERSION, SYNC_SECRET_PATH, _db_path
+    global _load_server_cfg
     global _secret_get, _secret_set
     APP_VERSION = app_version
     SYNC_SECRET_PATH = sync_secret_path
-    _IMPORT_FIELDS = import_fields
-    _IMPORT_LABELS = import_labels
-    _LOG_DB_TIMEOUT = log_db_timeout
-    _check_import_mapping = check_import_mapping
     _db_path = db_path
-    _load_assets = load_assets
     _load_server_cfg = load_server_cfg
-    _log_event = log_event
-    _map_import_columns = map_import_columns
-    _save_asset = save_asset
     _secret_get = secret_get
     _secret_set = secret_set
     # `global get_db` is a syntax error where `get_db` is also the
@@ -600,7 +595,7 @@ def _sync_run(actor="Sync", address="", opener=None):
         # out is reads of somebody else's API and a run started at the
         # console is one of those. It was the loop's alone, so Run now a
         # minute before the interval elapsed was answered by a scheduled
-        # run a minute later - the thing _sync_loop's own docstring says
+        # run a minute later - the thing _sync_tick's own docstring says
         # it is avoiding. Under the lock, beside the flag that decides
         # whether this is a run at all.
         _sync_state["last"] = time.time()
@@ -688,7 +683,7 @@ def _sync_last_run():
     return (row["ts"], row["event"] == "sync.finished", row["detail"] or "")
 
 
-def _sync_loop():
+def _sync_tick():
     """Background job: run the sync when the configured interval says to.
 
     The interval is re-read every tick rather than slept on, so an Admin who
@@ -696,17 +691,12 @@ def _sync_loop():
     without a restart. A server that has just started waits one interval before
     its first run: a machine being restarted repeatedly should not also be
     hammering somebody else's API.
+
+    One tick of it, every `_SYNC_TICK_SECS`: `server.py`'s `_every` is the
+    loop, and `_start_background_jobs` seeds `_sync_state["last"]` once
+    before starting it, which is the wait above (#320).
     """
-    # The seed, and only that: every run stamps this itself, so what this
-    # line does is make a just-started server wait one interval before its
-    # first.
-    _sync_state["last"] = time.time()
-    while True:
-        try:
-            cfg = _sync_cfg()
-            if cfg["every"] and cfg["base"]:
-                if time.time() - _sync_state["last"] >= cfg["every"] * 60:
-                    _sync_run(actor="Sync (scheduled)")
-        except Exception:
-            pass
-        time.sleep(_SYNC_TICK_SECS)
+    cfg = _sync_cfg()
+    if cfg["every"] and cfg["base"]:
+        if time.time() - _sync_state["last"] >= cfg["every"] * 60:
+            _sync_run(actor="Sync (scheduled)")

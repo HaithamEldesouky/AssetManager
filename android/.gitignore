@@ -1,0 +1,14 @@
+# Gradle and Android build output
+.gradle/
+build/
+.idea/
+*.iml
+captures/
+.cxx/
+
+# Per-machine SDK path. build-apk.ps1 does not need it: ANDROID_HOME is enough.
+local.properties
+
+# Signing keys never enter the repository (ADR-0025).
+*.jks
+*.keystore

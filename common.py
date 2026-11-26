@@ -27,9 +27,9 @@ against: `load_config`/`save_config`, the config.json-read-over-defaults both
 apps kept under two names over the same four lines - the path and the defaults
 were the only thing that ever differed, so those are what moved here as
 arguments, the way `server_cert.py` takes its paths from `server.py` rather
-than resolving its own; `_has_client_package`, the client_packages check
+than resolving its own; `has_client_package`, the client_packages check
 against `GET /version`'s answer, keyed the same way by the app's own
-UPDATE_APP_KEY; and `_mark`, the header bar's rounded "A" badge - the one
+UPDATE_APP_KEY; and `header_badge`, the header bar's rounded "A" badge - the one
 widget this file draws, and the one place here that imports `tkinter`
 (deferred inside the function, the way `ui_kit.py`'s own uses are), because
 what it returns is a `Canvas` the caller already owns rather than a window of
@@ -37,6 +37,18 @@ this module's own. `_tag_status` looked like a fifth of these and stayed
 where it was: the Notifier's filters by client and the Storekeeper's does not,
 so what they compute has genuinely diverged rather than merely being spelled
 twice.
+
+The session token is the last of them (#300): the Notifier kept the DPAPI block
+that stores a Desktop Session (ADR-0026) in `notifier_app.py` until the
+Storekeeper needed the same for its Storekeeper Session (ADR-0027), and a
+second copy of it is the one rule 10 is written against. What moved is the
+storing and the 401 test; *which* routes carry the header stays each app's.
+
+`fetch_members` came after it (#323): the Engineer names `GET /members` answers
+were read by a copy in the Notifier, a byte-identical one in the installer and
+an inlined one in the Storekeeper. The fallback is the one thing that differed -
+the first two show `TEAM_MEMBERS`, the Storekeeper keeps the names it already
+holds - so it is what a caller passes in.
 
 Paths (SSL_CERT_PATH, UPDATE_STATE_PATH) resolve next to the running exe when
 frozen and next to this file otherwise - the same rule every app uses, so a
@@ -63,7 +75,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 from requests.adapters import HTTPAdapter
 
-# The one drawing primitive _mark borrows - see its docstring for why this
+# The one drawing primitive header_badge borrows - see its docstring for why this
 # file imports tkinter at all.
 import ui_kit
 
@@ -160,8 +172,8 @@ def api(method, url, **kw):
 # (ADR-0018): a 503 carrying this code. Both clients read it and neither
 # carries its own spelling of it (rule 10) - a client that tested for the wrong
 # string would treat a hold as an ordinary server error, and what that costs is
-# different in each of them: a Transaction re-POSTed row by row on the Tk
-# thread here, and an engineer's Confirm thrown away there.
+# different in each of them: a Transaction re-POSTed row by row on every
+# tick here, and an engineer's Confirm thrown away there.
 MAINTENANCE_CODE = "maintenance"
 
 
@@ -200,6 +212,99 @@ def maintenance_notice(r):
         said = None
     return said or ("The server is busy with maintenance and is not taking "
                     "writes just now.")
+
+
+# ─── A session this client holds ──────────────────────────────────────────────
+
+# What the server answers a route with when it wants a session and was sent none
+# or a dead one (ADR-0026, ADR-0027): a 401 carrying this code.
+SESSION_CODE = "session_required"
+
+
+def held_for_session(r):
+    """Is this answer the server saying it wants a session this client lacks?
+
+    A 401 **and** the code, `held_for_maintenance`'s reasoning: a 401 alone is
+    also an admin password that was wrong, which is an answer about a password
+    and nothing a session would change. False for anything it cannot read.
+    """
+    if r is None or getattr(r, "status_code", None) != 401:
+        return False
+    try:
+        return (r.json() or {}).get("code") == SESSION_CODE
+    except Exception:
+        return False
+
+
+def dpapi(data, protect):
+    """DPAPI at current-user scope, through ctypes - no new dependency.
+
+    Raises where there is no DPAPI (not Windows) or the call fails. Every
+    caller reads that as no token, never as a reason to write one plainly.
+    Here because two apps keep a session token this way (ADR-0026, ADR-0027)
+    and a second copy of the ctypes block is the copy rule 10 forbids.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    buf = ctypes.create_string_buffer(data, len(data))
+    blob_in = _Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _Blob()
+    call = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    # 0x1 is CRYPTPROTECT_UI_FORBIDDEN: a tray app has nobody to prompt.
+    if not call(ctypes.byref(blob_in), None, None, None, None, 0x1,
+                ctypes.byref(blob_out)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+
+
+def session_token(path):
+    """The session token kept at `path`, or "" - none, or one that will not
+    decrypt, which is a copy brought from another account or machine."""
+    try:
+        with open(path, "rb") as f:
+            return dpapi(f.read(), False).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def session_save(path, token):
+    """Keep a session token at `path`, encrypted: whether it was kept. Where
+    DPAPI fails nothing is written - never a plaintext fallback."""
+    try:
+        data = dpapi(token.encode("utf-8"), True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return True
+    except Exception:
+        return False
+
+
+def session_forget(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def session_header(path):
+    """`Authorization: Bearer` where a session is held at `path`, else nothing.
+
+    Not added by `api`, which every route passes through: each app names the
+    few routes that carry its token, and the token goes on those and no others.
+    """
+    token = session_token(path)
+    return {"Authorization": "Bearer %s" % token} if token else {}
 
 
 # ─── Bootstrapping the pinned certificate ─────────────────────────────────────
@@ -1358,11 +1463,29 @@ def lookup_asset(server_url, q, timeout=4):
 
 
 def origin_suffix(t):
-    """` (auto)` for a decided Transaction that was auto-approved, and "" for
-    desktop, NULL and a row from a server that predates 106 and sends no
-    `origin` at all."""
+    """` (mobile)` or ` (auto)` for a decided Transaction answered somewhere
+    other than a desktop, and "" for desktop, NULL and a row from a server that
+    predates 106 and sends no `origin` at all."""
     o = t.get('origin')
-    return " (%s)" % o if o in ("auto",) else ""
+    return " (%s)" % o if o in ("mobile", "auto") else ""
+
+
+# ─── The Engineer list ────────────────────────────────────────────────────────
+
+def fetch_members(server_url, fallback=TEAM_MEMBERS):
+    """Engineer names from the server's /members, so newly-added engineers are
+    selectable without rebuilding. Returns a copy of `fallback` when the server
+    is unreachable or answers with no names: the baked-in TEAM_MEMBERS unless
+    the caller holds a list of its own it would rather keep."""
+    try:
+        r = api("get", f"{server_url.rstrip('/')}/members", timeout=5)
+        if r.ok:
+            names = [m["name"] for m in r.json() if m.get("name")]
+            if names:
+                return names
+    except Exception:
+        pass
+    return list(fallback)
 
 
 # ─── Update state ─────────────────────────────────────────────────────────────
@@ -1371,14 +1494,14 @@ MAX_LATER = 5                       # postpones allowed before the update is for
 UPDATE_STATE_PATH = os.path.join(BASE_DIR, "update_state.json")
 
 
-def _ver_tuple(s):
+def ver_tuple(s):
     try:
         return tuple(int(x) for x in str(s).strip().split("."))
     except Exception:
         return (0,)
 
 
-def _load_update_state():
+def load_update_state():
     try:
         if os.path.exists(UPDATE_STATE_PATH):
             with open(UPDATE_STATE_PATH, encoding="utf-8") as f:
@@ -1388,7 +1511,7 @@ def _load_update_state():
     return {}
 
 
-def _save_update_state(d):
+def save_update_state(d):
     try:
         with open(UPDATE_STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(d, f)
@@ -1519,7 +1642,7 @@ def save_config(path, cfg):
 
 # ─── The client package check ──────────────────────────────────────
 
-def _has_client_package(version_payload, app_key):
+def has_client_package(version_payload, app_key):
     """True when `GET /version`'s answer holds a source zip for `app_key`.
 
     client_packages is additive, so a server built before it says nothing and
@@ -1534,7 +1657,7 @@ def _has_client_package(version_payload, app_key):
 
 # ─── The rounded "A" badge ──────────────────────────────────────
 
-def _mark(parent, bg, accent, size=30, radius=9, pt=13):
+def header_badge(parent, bg, accent, size=30, radius=9, pt=13):
     """The rounded "A" badge shared by the Notifier's and the Storekeeper's
     header bars. Canvas items are not widgets, so it draws itself again on a
     theme change rather than being reached by the walk.

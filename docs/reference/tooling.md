@@ -15,7 +15,7 @@ The server zip holds `server.py`, `server_gui.py`, `server_cert.py`,
 `register_assets.py`, `register_transactions.py`,
 `register_engineers.py`, `server_mail.py`, `server_sync.py`,
 `server_clients.py`, `server_log.py`, `server_archive.py`,
-`server_lookup.py`, `ui_kit.py`,
+`server_lookup.py`, `server_mobile.py`, `ui_kit.py`,
 `run_server.py`, `applaunch.py`, the vendored
 `lib-server\` as `lib\`, the migrations and a
 `manifest.json` (version, schema version, commit, SHA-256 per file, `mode` and
@@ -107,7 +107,10 @@ somewhere other than where the file says.
 contact (ADR-0010), and an install that should not have to ask takes a copy dropped
 beside the installer, which is where `installer.py` looks first anyway. The server
 package still ships one, **best effort** — `-CertPath` / `certPath` (default
-`<Root>\ssl_cert.pem`), else `<installDir>\ssl_cert.pem` from `deploy.json`, else `GET
+`tools\server-cert.pem`, the production server's public certificate, **tracked** so every
+build machine ships the same one; until 2.13.2 it was the gitignored `<Root>\ssl_cert.pem`,
+which shipped whatever one machine held and once shipped a stale dev certificate), else
+`<installDir>\ssl_cert.pem` from `deploy.json`, else `GET
 <baseUrl>/cert` from the live server, whose SHA-256 fingerprint is **printed** because
 verification has to be relaxed for that one GET (a self-signed server cannot be verified
 before its certificate is in hand; no credential crosses it, and the human at the console
@@ -206,7 +209,10 @@ changes no schema used to back up nothing while overwriting every exe under it. 
 taken **after** the host is stopped - waited for rather than slept through, since
 `Stop-WebAppPool` and `sc.exe stop` both return before the worker has gone - because a
 live SQLite file copies as a half-written page and its `-wal` is a second file that has to
-agree with the first, and still before anything on disk is written. Then it moves `lib\`
+agree with the first, and still before anything on disk is written. The pool's state is
+asked before `Stop-WebAppPool` or `Start-WebAppPool` is called, since each throws on a pool
+already in that state: an update that found its host already stopped used to end there.
+Then it moves `lib\`
 into `rollback/<old-version>/` **whole** and writes the package's into the empty directory
 that leaves - the same wholesale replacement `installer.py` and `client_update.py` make,
 for the same reason. Writing that tree file by file removes nothing, so a renamed or split
@@ -217,6 +223,11 @@ a half-merged one. It is sharpest on the way back, since a file only the incomin
 carried was never saved, so the rollback that exists to reach a known-good state produced
 a tree neither release ever shipped - and a downgrade, which is the moment somebody is
 backing out of a build that does not work, did the same thing without failing at all.
+A `lib\` that has to go - a second run's, or the new one on the way back - is **renamed
+aside before it is deleted** (`Remove-LibDir`): a rename fails whole while a `python.exe`
+that outlived its app pool holds a file under it, where `Remove-Item -Recurse` deleted in
+order up to that file and left half a `lib\`, `flask` among the missing, so that no build
+could start or migrate.
 Moved rather than copied for the reason `client_update.py` gives, several hundred copies
 being a great deal of churn for a directory that has to go back as one thing anyway;
 `lib/*` is then kept out of the per-file save and the per-file restore, or half of each
@@ -237,19 +248,23 @@ keeping the pre-migration database copy could not fire, and the database already
 migrated forward by the failed run was copied in as that run's “before” copy — over the
 top of the one file the failure message sends somebody to restore (#111). It goes in
 the same list the restore reads, rather than beside it, because one list is what stops
-the two halves disagreeing about what was replaced. Then it writes the new ones and
+the two halves disagreeing about what was replaced. **A throw anywhere from that save
+onward** - a locked file, a full disk - **runs the same restore the failed health check
+runs** and ends in the same message: it used to fall through to the `finally` with the
+host stopped and the install half old, half new. Then it writes the new ones and
 starts the host — `Start-WebAppPool` under IIS, `sc.exe start` for the service —
-and **a start that does not come up is a `Warn` naming what went wrong, not a `Fail`
-that rolls back**: the files and the database are already correct, and the rollback
-below exists for a build that does not serve, which is not yet known at this point. A
-`sc.exe start` exit other than 0 or 1056 (already running) is warned by code; an
-app pool throwing from `Start-WebAppPool` is warned by its exception message. With
-`-SkipHealth` or no `-BaseUrl` the run still ends there — the line that would read
-`[OK] ... complete (unverified)` reads instead that the host did not start, so a
-console watching for `[OK]` cannot mistake this run for one. With a `-BaseUrl` given,
-the health check below is what actually finds this out for the case that reads it —
-the `/version` poll never answers a host that never started, so the run still falls
-into the same rollback the check always had. Then it health-checks `/version` and
+and **a start that does not come up runs the same restore** and ends in the same message,
+health check or not: that is a build that does not serve, which is what the restore
+is for. It was a `Warn` alone with `-SkipHealth` or no `-BaseUrl` (#276), which left a
+stopped host on the new files. A `sc.exe start` exit other than 0 or 1056 (already
+running) is a failed start, and so is an app pool throwing from `Start-WebAppPool`;
+both are warned with the code or the message before the restore. **Exit 1060 is the
+exception** - no such service is installed, so the previous build has nothing to
+start either and putting it back would change the files and still serve nothing. That
+one stays a `Warn`, and with `-SkipHealth` or no `-BaseUrl` the run ends there with
+a line reading that the host did not start rather than `[OK] ... complete
+(unverified)`, so a console watching for `[OK]` cannot mistake it; `upgrade-drill.py`
+runs in exactly that case. Then it health-checks `/version` and
 **restores those files automatically if it fails — never the
 database**: the new build has been serving for as long as the check took, every
 transaction recorded in that time is only in the live file, and putting an older copy back
@@ -278,11 +293,18 @@ itself fails leaves `$ok` false exactly as any other failed attempt does and fal
 same rollback below, with no rollback logic of its own to keep in step with that one.
 **`-WhatIf` rebinds nothing**: the same local-only comparison (`Get-CertMismatch` in
 update.ps1, no network call) runs in the planning step's preview and prints both
-fingerprints there instead. Where there is no IIS host at all — the service, or a
+fingerprints there instead. **Refused before anything is stopped when that reconcile could
+not run**: a mismatch with no `ssl_key.pem` beside the server and no key for
+`ssl_cert.pem`'s thumbprint in `LocalMachine\My` could only end in a rollback over a
+database already migrated forward, so the run names both fingerprints and stops with
+nothing touched - and `Import-CertPair` asks the store before it asks for the key file, so
+a pair already imported needs none. Where there is no IIS host at all — the service, or a
 standalone install — there is no site to resolve and nothing to reconcile, and this
 mismatch warning stands exactly as it did before. The database copy is restored **by hand**, by someone who has looked;
 the failure message names it alongside the migration's `.bak-v*`. **Warns when the package's
-`ssl_cert.pem` differs from the installed one, naming both fingerprints** — the
+`ssl_cert.pem` differs from the installed one, naming both fingerprints** - differs by
+fingerprint, not as text, since the same certificate re-encoded is the same certificate
+(#343) — the
 installed one and the package's, because the question being asked is which certificate
 the clients on this network pinned, and one digest on its own answers nothing. Every
 client holding the outgoing one fails closed against the new certificate, the hourly `GET
@@ -515,8 +537,10 @@ script escaped, and the template with hostile values in it has to still parse.
 request reaches the app over a loopback hop, so `request.remote_addr` is
 `127.0.0.1` for every client there has ever been, which is what `clients.address`
 and `system_log.address` recorded on machines that reach this server over a VPN.
-A rewrite rule sets `X-Forwarded-For` from IIS's own `REMOTE_ADDR` -
-unconditionally, so a value a caller sent is overwritten rather than appended to,
+A rewrite rule sets `X-Forwarded-For` from IIS's own `REMOTE_ADDR` on every
+request - its one condition, on `{REMOTE_ADDR}`, filters nothing and keeps URL
+Rewrite's rule cache per caller rather than per URL - so a value a caller sent is
+overwritten rather than appended to,
 these endpoints being unauthenticated by design - and `server.py`'s
 `_client_addr()` reads it only where the peer is loopback, which under this
 handler is every request and off IIS is none of them. The handler adds no such
@@ -593,7 +617,9 @@ and rollback:
 
 Rebinds the IIS site's https port to the certificate `ssl_cert.pem` names,
 importing that pair into `Cert:\LocalMachine\My` first where it is not already
-there with its key. Elevated; supports `-WhatIf`. Dot-sources `_deploy.ps1` and
+there with its key. `ssl_key.pem` is needed only for that import: where the store
+already holds the certificate with its key, a missing key file is not a refusal.
+Elevated; supports `-WhatIf`. Dot-sources `_deploy.ps1` and
 does the work through `Import-CertPair` and `Set-SiteCertificate` —
 one implementation of "rebind", two callers, `update.ps1`'s health-check
 reconcile being the other.
@@ -692,6 +718,33 @@ resolves the port off the site's first https binding — ambiguous by design
 during this move. The old port's firewall rule is left alone: it is what the
 grace window is served through. Pure ASCII, like every `.ps1` here.
 
+### `tools/watchdog.ps1`
+
+Restarts the server when `GET /health` stops answering. Elevated. `-Register` registers the
+`AssetManager Watchdog` scheduled task, running this script as SYSTEM every
+`-EveryMinutes` (default 5) with `MultipleInstances IgnoreNew`; without it, one check runs
+now. The install comes from `-InstallDir`, then deploy.json's `installDir`, then the install
+the script sits in - it ships in `$ToolFiles`, so the task runs it from
+`<InstallDir>\tools\`. A check asks `https://<COMPUTERNAME>:<port>/health` twice, 15
+seconds apart, through `Invoke-PinnedRequest` pinned on `<InstallDir>\ssl_cert.pem`, and
+the port is `iis.json`'s, else `server_config.json`'s. If neither answer is 200 it logs the
+serve process's CPU time, threads, handles and memory, then restarts. **Under IIS that is the
+app pool, not the site**: `Stop-Website` closes the binding and leaves the worker and the
+`python.exe` HttpPlatformHandler started under it running, so the next request goes to the
+same stuck process. So it stops the pool named in `iis.json`, kills any process from the
+install whose command line carries `serve` and outlived the pool, and starts the pool and
+the site. The console a person has open runs without `serve` and is left alone. Without
+`iis.json` it stops the `AssetManagerServer` service, kills it after 30 seconds if it will
+not stop, and starts it. Then it asks `/health` for up to 90 seconds - under IIS that first
+request is what launches the process - and exits 0, or 1 if nothing answered. A pin refusal
+exits 2 without a restart, since the server did answer. It first logs both fingerprints, the
+`LocalMachine\My` certificate whose fingerprint was presented, and every `netsh http show
+sslcert` entry on the port with its Application ID - IIS's is
+`{4dc3e181-e14b-4a21-b022-59fc669b0914}`, so another program that took the port shows as a
+different one. That is the evidence a reboot wipes, because WAS re-applies IIS's bindings at
+startup. Every line goes to
+`<InstallDir>\watchdog.log`; a healthy check writes nothing.
+
 ### `tools/vendor.ps1`
 
 Vendors one role's dependencies into `lib-<role>\` via `pip install --target` from the
@@ -764,6 +817,36 @@ not empty rather than mixing a payload into whatever was already there. Run `ven
 slow pip install is not repeated. Measured 7.9 MB and 488 files for
 `NotifierApp-2.3.0.zip`, against 43.6 MB for `AssetManager_Setup.exe`, which carries both
 apps and a Python runtime.
+
+### `tools/build-apk.ps1`
+
+Builds the Mobile Notifier's signed release APK (ADR-0025): `android\` in,
+`dist\AssetNotifier-mobile-<versionName>.apk` out, SHA-256 printed. It is the whole
+release step for that artefact - `package.ps1` does not build it, `AssetManager_Setup.exe`
+does not carry it, and its `versionName` (the line in `android\app\build.gradle.kts`,
+which this script reads) is **not** one of the four `APP_VERSION` sources, so
+`package.ps1`'s agreement check and `cascade-audit.py` never look at it.
+
+It checks before it builds and names what it did not find: JDK 17 (`JAVA_HOME`, else
+`java.exe` on `PATH`; any other major version is refused), the Android SDK
+(`ANDROID_HOME`, else `ANDROID_SDK_ROOT`) with `platforms\android-36` and a
+`build-tools` directory holding `apksigner.bat`, and the four signing variables. The
+signing key is read from the environment and from nowhere else - never a file in the
+repo, never a command-line argument: `AM_KEYSTORE_PATH` (a file), `AM_KEYSTORE_PASSWORD`,
+`AM_KEY_ALIAS`, `AM_KEY_PASSWORD`. `android\app\build.gradle.kts` reads the same four
+names; run without them Gradle produces an *unsigned* APK, which is why the script checks
+first. It then runs `gradlew.bat --no-daemon :app:testReleaseUnitTest :app:assembleRelease` -
+the unit tests and the build in one run, so a failing test stops it - runs `apksigner verify
+--verbose` on the result and refuses to copy an APK the SDK does not accept, and only then
+writes `dist\` (already ignored). The stale `app-release.apk` is deleted before the build so
+a failed build cannot hand back the last one. Windows PowerShell 5.1, pure ASCII, CRLF.
+
+The wrapper pins Gradle 8.14.3; the project uses Android Gradle Plugin 8.13.0, Kotlin
+2.2.20, `compileSdk`/`targetSdk` 36 and `minSdk` 26, and AndroidX core and appcompat
+only; JUnit and `org.json` are test dependencies and never reach the APK. A first build downloads those and takes minutes; the Gradle cache makes the next
+one faster. `.gitignore` (root and `android\`) keeps `*.jks`, `*.keystore`,
+`local.properties` and every Gradle output out of the repository, and `tools/gate.py`
+maps `^android/` to no Python gate.
 
 ### `tools/dev-run.ps1`
 
@@ -1357,7 +1440,7 @@ runner: what it buys is every rebuild written after it, not those two.
 
 The group that measures the **action row** answers in both directions since #91. It lays the row out at five widths on the real window, and then holds the numbers **this file** states to what it just measured — a documented measurement re-derived from the source, which is what the cascade rule asks for and what nothing was doing. Beside it a source group asserts that no comment in `server.py` carries a width for that row at all: six did, three of them the 978px of 982px from before Copy Server URL moved to the banner, and two of those three sat five lines apart on two Pills in one feed header, describing the same row as seven-at-978 and as six full labels. Both scans are scoped to the **clause** the number sits in rather than the paragraph around it, because three rows on that screen are measured and the other two sit in sentences that open by saying *not on the action row*, so a scan over the paragraph answers for whichever row the sentence began with. Since #92 the source scan covers all three: the chip row and the side panel had a width apiece in `server.py` and two and three copies in this file, which is the same setup one ticket earlier, and a width for either may no longer come back into the code. Beside it the group that lays the **header band** out, which is #205's successor to the two #92 added: the URL block and the four counts against the width the band has at the 940px minimum and at the opening size, in both database states, since a moved database grows the status line under the URL by a parent folder. It is held to no figure written down anywhere, for the reason the chip row and the side panel it replaces were not: what the band spends is this machine's hostname, address and database path, which is a fact about the machine rather than a number this repo decides - so what is asserted is that every block on the band is given no less than the width it asked for, at both sizes and in both states, and that CLAUDE.md states a figure for it nowhere. The four engineers each holding an asset are still set up, so the counts are counts of something.
 
-One group holds **the three controls on this window that ran past the box they had** (165). The group above measures placement, and that is what let these through: `pack` answers a row that will not fit by **shrinking** a child rather than by refusing it, so a control cut off at its right-hand edge and one that fits are the same measurement from outside. What is asserted here is that every child is given **no less than the width it asked for**, at two display scalings and at the longest hostname a deployed machine can answer - both halves of the family being a written-down pixel width meeting font-measured content, so a gate run at 100% against a machine called `srv1` measures neither. That length is **fifteen characters** (#257): the band builds its URL from `socket.gethostname()`, which on a domain-joined Windows machine answers the short computer name rather than the FQDN, and Windows caps that name at fifteen. The shim is patched onto **both** the staged `server.py` and the staged `server_gui.py` - the band reads `server_gui.py`'s own `import socket`, so until #257 the shim reached nothing and the band measured whatever the gate machine was called. Two sites since #205 took the chip row and the side panel away: the header band, whose Server URL is what a long hostname overflows now, and the status line, which has to sit **below** the action row. **The band is driven with digits in its count cells since #258**, which is the half of this that was never measured: `refresh_stats` probes `127.0.0.1:PORT/stats`, nothing answers in the harness, and every count was therefore the offline em-dash - one narrow glyph where a deployment has four numbers that grow with it, so the leg measured a state no running server is in and passed. One, three and six digits now, with the window's own timers cancelled so a settle long enough to cross a five-second tick does not have the placeholder written back under it. And what is asserted with them is what a shortfall cannot be read off: the Server URL block and Copy URL are still drawn, and the counts left on the band are the **front of `_COUNT_KEEP`**, which the check reads off `server_gui.py` rather than keeping a second copy of - a band that gave up `waiting` and one that gave up `out of store` measure identically from outside. The third site is the Storekeeper's and is in `tools/client-checks.py`.
+One group holds **the three controls on this window that ran past the box they had** (165). The group above measures placement, and that is what let these through: `pack` answers a row that will not fit by **shrinking** a child rather than by refusing it, so a control cut off at its right-hand edge and one that fits are the same measurement from outside. What is asserted here is that every child is given **no less than the width it asked for**, at two display scalings and at the longest hostname a deployed machine can answer - both halves of the family being a written-down pixel width meeting font-measured content, so a gate run at 100% against a machine called `srv1` measures neither. That length is **fifteen characters** (#257): the band builds its URL from `socket.gethostname()`, which on a domain-joined Windows machine answers the short computer name rather than the FQDN, and Windows caps that name at fifteen. The shim is patched onto **both** the staged `server.py` and the staged `server_gui.py` - the band reads `server_gui.py`'s own `import socket`, so until #257 the shim reached nothing and the band measured whatever the gate machine was called. Two sites since #205 took the chip row and the side panel away: the header band, whose Server URL is what a long hostname overflows now, and the status line, which has to sit **below** the action row. **The band is driven with digits in its count cells since #258**, which is the half of this that was never measured: `refresh_stats` probes `127.0.0.1:PORT/health` (`/stats` until #344), nothing answers in the harness, and every count was therefore the offline em-dash - one narrow glyph where a deployment has four numbers that grow with it, so the leg measured a state no running server is in and passed. One, three and six digits now, with the window's own timers cancelled so a settle long enough to cross a five-second tick does not have the placeholder written back under it. And what is asserted with them is what a shortfall cannot be read off: the Server URL block and Copy URL are still drawn, and the counts left on the band are the **front of `_COUNT_KEEP`**, which the check reads off `server_gui.py` rather than keeping a second copy of - a band that gave up `waiting` and one that gave up `out of store` measure identically from outside. The third site is the Storekeeper's and is in `tools/client-checks.py`.
 
 One group covers **which asset a Transaction is about**, which is a SQL
 expression rather than a column — a Transaction carries no `assets.id`, it
@@ -1572,7 +1655,7 @@ buys - beside a name that *is* a name, still read out of that file, so the group
 pass by ignoring it. Beside it, a source check that no Transaction body in that app names a
 storekeeper outright - those three bodies are reached through a server this file deliberately
 does not have, so a literal left in one would only surface as a Transaction recorded under the
-wrong person months later. One group is about where a **bulk row the server never answered** ends up (#95): `api` raising `ConnectionError` under Bulk submit has to leave every row in `pending_buffer.json` carrying the Engineer and the direction the window was set to, out of `_bulk_queue` so a second click cannot send it twice, and reported as saved rather than as still listed. Driven rather than read, since what is asserted is where the rows are across two places at once, with a refusal the server actually made as the positive half — not buffered, and still in the list — so it cannot pass by finding a path that buffers whatever it touches. One group is about what a **bulk submit** writes down (#100): a stub that takes two rows, is refused on a third and answers 409 on a fourth inside **one** call, and the assertions are that each answered row is its own entry in the form's own wording - `transaction.submitted` at `info` and `transaction.refused` at `warn`, both attributed to the Storekeeper - that both halves of the log hold them, that the 409 writes none, since the form writes none for one either, and that what the window reported agrees with what the log holds. One call rather than a batch of one driven twice, because what is asserted is that the entry belongs to the Transaction and not to the batch. One group is about how often a flush asks a server that is still down (#99): five queued rows against one that accepts and never answers have to be **one** attempt, with every row still queued and still in order, and a row sent before it went must not be re-queued. What is measured is the number of attempts, since the buffer this leaves behind is identical either way and the cost is a hundred seconds of a frozen window per tick, the loop being on the Tk thread. Beside it the half that keeps it honest: a refusal and a 5xx are the server answering about one row, so both have to leave the rows behind them attempted, or the group would be asserting that a flush gives up on anything at all.
+wrong person months later. One group is about the **history redraw** (the freeze): grouped by day, `_fill_table` has to work out each row's day once, counted by wrapping `_day_label` - it rescanned every row at each new day, rows x days, and three thousand rows over 250 days froze the window for seconds on every redraw. Counted rather than timed, since a time is a race on a loaded machine and a call count is not; beside it every band's own count is read back, so a fill that is fast because it counts wrongly cannot pass. One group is about where a **bulk row the server never answered** ends up (#95): `api` raising `ConnectionError` under Bulk submit has to leave every row in `pending_buffer.json` carrying the Engineer and the direction the window was set to, out of `_bulk_queue` so a second click cannot send it twice, and reported as saved rather than as still listed. Driven rather than read, since what is asserted is where the rows are across two places at once, with a refusal the server actually made as the positive half — not buffered, and still in the list — so it cannot pass by finding a path that buffers whatever it touches. One group is about what a **bulk submit** writes down (#100): a stub that takes two rows, is refused on a third and answers 409 on a fourth inside **one** call, and the assertions are that each answered row is its own entry in the form's own wording - `transaction.submitted` at `info` and `transaction.refused` at `warn`, both attributed to the Storekeeper - that both halves of the log hold them, that the 409 writes none, since the form writes none for one either, and that what the window reported agrees with what the log holds. One call rather than a batch of one driven twice, because what is asserted is that the entry belongs to the Transaction and not to the batch. One group is about how often a flush asks a server that is still down (#99): five queued rows against one that accepts and never answers have to be **one** attempt, with every row still queued and still in order, and a row sent before it went must not be re-queued. What is measured is the number of attempts, since the buffer this leaves behind is identical either way and the cost is a hundred seconds per tick in which no other tick can start, the loop being on the tick's worker. One group is about a **row queued while a flush is out**: the flush reads the buffer, sends without holding it so a submit never waits on the network, and writes back what is left - so a stub that queues a row from inside the first POST has to find that row still queued afterwards, and the rows the flush sent gone, which is the half that stops it passing on a flush that sends nothing. Beside it the half that keeps it honest: a refusal and a 5xx are the server answering about one row, so both have to leave the rows behind them attempted, or the group would be asserting that a flush gives up on anything at all.
 
 One group is about the **offline buffer's three answers** and is neither
 a window check nor a static one: that a 201 and a 409 drain, that a 5xx and an unreachable
@@ -1677,7 +1760,7 @@ Two groups beside it are the two halves of **what an update says about itself** 
 
 One group beside them is the **pushed** update (#177), which is the same path with nobody in front of it: an Admin queues `update_now` from Connected Clients and the Client obeys it on its next check-in, so the three answers the click path puts to the engineer have to be decided by the client on its own. Both apps' handlers are driven - the Notifier's through `_commands()`, the Storekeeper's `_update_now` against a stubbed `/version` - and what is asserted is which of the three each picks: already on the published version applies **nothing** and says so at `info`, a server holding no package for this app applies nothing and says so at `warn` rather than opening a browser at the installer, which is what the click path does and is exactly what an unattended push must not do, and only a machine that is behind applies anything. `_queue_command` refuses the middle one at issue time, but a week may pass before the command is collected, so it is the client's to answer again. Beside them the two absences: an answer that applied nothing leaves `update_state.json` exactly as it found it, that file being the **engineer's** postpone count against a version they were asked about where nobody was asked here, and a push arriving while an update is already running starts no second applier - driven through the real `_apply_source_update` with the flag already set, the guard being its own. That the Storekeeper's `obey()` hands the command to that handler at all is a **source** check, its handler map being built inline in the 15s tick against a server this file deliberately does not have.
 
-All eleven **PowerShell** scripts are **pure ASCII on purpose** (`_devtools.py`, `cascade-audit.py`, `server-checks.py` and `client-checks.py` are Python and not subject to this): Windows PowerShell 5.1 reads a BOM-less file as cp1252, where an em-dash's trailing byte becomes a smart quote and breaks parsing. Several PowerShell traps worth remembering, the first three of which shipped as bugs here first: `Sort-Object -Unique` over identical values returns a bare string, whose `[0]` is its first character rather than the whole value — wrap it in `@()`; a parameter may not be named after a common-parameter alias, so the database path is `-DbPath`, never `-Db` (that is `-Debug`); and a `[switch]` parameter on a **function** is bound by name only, so it is skipped during positional binding — `Resolve-Switch "SelfSigned" $SelfSigned` bound the value to the *next* parameter and silently returned false for a config that said true, which is why `Resolve-Switch` takes a `[bool]`. A fourth, which cost real debugging time in a test harness rather than in shipped code: these scripts report through `Write-Host`, which writes to the **information** stream, so `& script 2>&1` captures none of it and every assertion against the output silently fails — capture with `*>&1` (inside PowerShell only — in a bash shell `*` globs the working directory into the argument list, so use `2>&1` there). A fifth, from the same harness: `-match` against an **array** filters it and does **not** populate `$Matches`, so a capture group has to be taken from a scalar — select the line first. A **sixth and seventh**, both edition-dependent and both of which shipped here: `Set-Content -Encoding UTF8` writes a **BOM** under Windows PowerShell 5.1 (`utf8NoBOM` exists only in PS 6+), and every Python app here reads its config with a plain `open()`/`json.load`, which decodes that BOM as cp1252 and dies on `Expecting value: line 1 column 1 (char 0)` — write JSON through `Write-JsonFile` in `_deploy.ps1`, which wraps `[IO.File]::WriteAllText` with a no-BOM `UTF8Encoding` and resolves the path first because .NET has its own current directory. Six shipped **twice**, three lines apart in `install-iis.ps1`, where `server_config.json` was fixed for it and `iis.json` beside it was not, which is why `install-iis.ps1`'s two JSON writes and `dev-run.ps1`'s five now go through that one helper rather than through call sites a reader could pick the wrong spelling at. **Every JSON write in `tools\` goes through it**, 057 having taken the last three — the `manifest.json` writes in `package.ps1` and `bundle-client.ps1` and `installed.json` in `update.ps1`, none of which was broken, since PowerShell's own `ConvertFrom-Json` eats a BOM without complaining. What is left on `Set-Content -Encoding UTF8` is `web.config` alone, which keeps its BOM on purpose. `cascade-audit.py` still decodes a manifest `utf-8-sig` regardless: fixing a writer rewrites nothing already on disk, and a package built before 057 is still sitting on a build machine with the BOM in it; and 5.1's `ConvertFrom-Json` hands back a JSON **array** as one `Object[]` rather than enumerating it, so `@(...)` wraps it into a single element and a `foreach` over it runs **once** with the loop variable bound to every row at the same time — which is how `dev-run.ps1 -Stop` came to kill every recorded pid at once, defeating its own recycled-pid name check. Pipe through `ForEach-Object { $_ }` to flatten it identically on both editions. An **eighth**, caught in 022's verification rather than shipped, and really one fact about `@`: it is three different things and only one of them is a splat. `@(...)` is an **array subexpression**, so `& py @($flags) file.py` passes the whole list as a single argument - only `@variable` splats at all. And an **array** splat binds **positionally**, never by name: `$a = @("-App", "notifier"); & .\bundle-client.ps1 @a` hands the literal string `-App` to that script's first parameter, where its own `ValidateSet` refuses it and names the flag as the bad value - a message that reads like the callee is broken. Only a **hashtable** splat binds by name, which is what `package.ps1` builds its `bundle-client.ps1` arguments as, with a `[switch]` passed as `$true`. Both shapes were written here in one afternoon, and neither is a syntax error.
+All thirteen **PowerShell** scripts are **pure ASCII on purpose** (`_devtools.py`, `cascade-audit.py`, `server-checks.py` and `client-checks.py` are Python and not subject to this): Windows PowerShell 5.1 reads a BOM-less file as cp1252, where an em-dash's trailing byte becomes a smart quote and breaks parsing. Several PowerShell traps worth remembering, the first three of which shipped as bugs here first: `Sort-Object -Unique` over identical values returns a bare string, whose `[0]` is its first character rather than the whole value — wrap it in `@()`; a parameter may not be named after a common-parameter alias, so the database path is `-DbPath`, never `-Db` (that is `-Debug`); and a `[switch]` parameter on a **function** is bound by name only, so it is skipped during positional binding — `Resolve-Switch "SelfSigned" $SelfSigned` bound the value to the *next* parameter and silently returned false for a config that said true, which is why `Resolve-Switch` takes a `[bool]`. A fourth, which cost real debugging time in a test harness rather than in shipped code: these scripts report through `Write-Host`, which writes to the **information** stream, so `& script 2>&1` captures none of it and every assertion against the output silently fails — capture with `*>&1` (inside PowerShell only — in a bash shell `*` globs the working directory into the argument list, so use `2>&1` there). A fifth, from the same harness: `-match` against an **array** filters it and does **not** populate `$Matches`, so a capture group has to be taken from a scalar — select the line first. A **sixth and seventh**, both edition-dependent and both of which shipped here: `Set-Content -Encoding UTF8` writes a **BOM** under Windows PowerShell 5.1 (`utf8NoBOM` exists only in PS 6+), and every Python app here reads its config with a plain `open()`/`json.load`, which decodes that BOM as cp1252 and dies on `Expecting value: line 1 column 1 (char 0)` — write JSON through `Write-JsonFile` in `_deploy.ps1`, which wraps `[IO.File]::WriteAllText` with a no-BOM `UTF8Encoding` and resolves the path first because .NET has its own current directory. Six shipped **twice**, three lines apart in `install-iis.ps1`, where `server_config.json` was fixed for it and `iis.json` beside it was not, which is why `install-iis.ps1`'s two JSON writes and `dev-run.ps1`'s five now go through that one helper rather than through call sites a reader could pick the wrong spelling at. **Every JSON write in `tools\` goes through it**, 057 having taken the last three — the `manifest.json` writes in `package.ps1` and `bundle-client.ps1` and `installed.json` in `update.ps1`, none of which was broken, since PowerShell's own `ConvertFrom-Json` eats a BOM without complaining. What is left on `Set-Content -Encoding UTF8` is `web.config` alone, which keeps its BOM on purpose. `cascade-audit.py` still decodes a manifest `utf-8-sig` regardless: fixing a writer rewrites nothing already on disk, and a package built before 057 is still sitting on a build machine with the BOM in it; and 5.1's `ConvertFrom-Json` hands back a JSON **array** as one `Object[]` rather than enumerating it, so `@(...)` wraps it into a single element and a `foreach` over it runs **once** with the loop variable bound to every row at the same time — which is how `dev-run.ps1 -Stop` came to kill every recorded pid at once, defeating its own recycled-pid name check. Pipe through `ForEach-Object { $_ }` to flatten it identically on both editions. An **eighth**, caught in 022's verification rather than shipped, and really one fact about `@`: it is three different things and only one of them is a splat. `@(...)` is an **array subexpression**, so `& py @($flags) file.py` passes the whole list as a single argument - only `@variable` splats at all. And an **array** splat binds **positionally**, never by name: `$a = @("-App", "notifier"); & .\bundle-client.ps1 @a` hands the literal string `-App` to that script's first parameter, where its own `ValidateSet` refuses it and names the flag as the bad value - a message that reads like the callee is broken. Only a **hashtable** splat binds by name, which is what `package.ps1` builds its `bundle-client.ps1` arguments as, with a `[switch]` passed as `$true`. Both shapes were written here in one afternoon, and neither is a syntax error.
 
 ### `tools/deploy-checks.ps1`
 
@@ -1696,7 +1779,10 @@ beside it `update.ps1`'s **install-directory decision**, the **interpreter a sou
 install's migrations run under**, `bind-cert.ps1`, `bind-port.ps1`, and #242's
 deployment half: that
 the URL Rewrite refusal replaced the warning and that the rule it writes is still
-named `AssetManagerClientAddress` under `system.webServer/rewrite/rules` (source
+named `AssetManagerClientAddress` under `system.webServer/rewrite/rules` and carries a
+condition on `{REMOTE_ADDR}` - which filters nothing and puts the caller in URL
+Rewrite's rule cache key, without which one caller's address was handed to every later
+caller of the same URL (source
 checks, for the reason every other `install-iis.ps1` decision here is one), and that
 `GET /health`'s `seen_from` is the caller's own address rather than the server's -
 the one live check in this file, run against `-ServerUrl` from a machine that is not
@@ -1831,8 +1917,11 @@ cap costs on every run.
 
 The map is **per file, not per check group**. A group's dependencies would be a second
 list to keep, and the first row of it to go stale would be the one excusing a suite that
-should have run. `server.py` and `migrations/` reach the server suite; the three client
-apps, `applaunch.py`, `client_update.py` and the `run_*` launchers reach the client one;
+should have run. `server.py` and `migrations/` reach the server suite, and so does every
+module named like it - one row, `^(server\w*|register_\w+|gui_\w+)\.py$`, since 145 took
+the fourteen per-module rows down to it; the three client apps, every
+`^(storekeeper|notifier)_\w+\.py$` module beside them, `applaunch.py`, `client_update.py`
+and the `run_*` launchers reach the client one;
 `common.py` and `ui_kit.py` reach both, since `server-checks.py` stages `common.py` for
 the password door and the certificate bootstrap and measures the Server GUI's
 `ui_kit.fit` callers; `ui_kit.py` also reaches `palette-contrast.py`'s gate (073), the
@@ -1848,6 +1937,16 @@ after it.
 and the whole reason this is safe to put in front of `land.py`: adding a file to the repo
 cannot quietly subtract a gate, it can only cost a full run until somebody maps it. Add
 the row in `gate.py` and describe it here in the same change.
+
+**A module at the repo root that no row names turns the run RED** (145), `--list`
+included. Every `*.py`/`*.pyw` at the root, tracked or untracked and not ignored, has to
+match a `MAP` row - a suite, or `()` on purpose - because the rows match modules by name
+pattern now rather than one each, and a module whose name fits none of them would
+otherwise fall through to "everything" on every diff that touched it, unnoticed. The two
+staging lists need no edit for a new module: `SERVER_SRC` in
+`tools/server_checks/stage.py` is read off the root by the server row's pattern,
+`server.py` first and the rest sorted, and `tools/client_checks/stage.py`'s staging block
+and `SRC_FILES` are read out of `installer.py`'s `SOURCE_FILES` by `ast`.
 
 It sets the environment the suites want: `PYTHONIOENCODING=utf-8` for all three Python
 gates, and `AM_GATE_OFFSCREEN=1`, which is `tools/_offscreen.py` below. A suite run by

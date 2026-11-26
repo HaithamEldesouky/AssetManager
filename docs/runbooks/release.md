@@ -86,4 +86,62 @@ netsh advfirewall firewall add rule name="Asset Manager" dir=in action=allow pro
 without running `AssetManager_Setup.exe` at all; `docs/runbooks/source-mode.md` is the
 runbook for both halves. There is no exe channel left to choose between (rule 14).
 
+## The Desktop Session (ADR-0026)
+
+The server requires it on every Confirm, Reject and Pending read; there is no switch
+(#298). A Notifier with none holds what its Engineer answers until they log on, and an
+Engineer with no Own Password cannot log on without the Admin:
+
+1. **Set a Temporary Own Password** in Manage Users for every Engineer who has none.
+   Each replaces it at their first logon (ADR-0009).
+2. **Publish the update** (above). A Notifier holding no session asks its Engineer to
+   log on.
+3. **Watch Connected Clients.** Its Desktop Session column says `yes` per Notifier
+   whose Engineer has logged on there.
+
+## The Storekeeper Session (ADR-0027)
+
+The server requires it on every record, export and count read; there is no switch (#303).
+A store machine with none records into its offline buffer until the Admin opens one, and
+only the Admin can:
+
+1. **Publish the update** (above). The Storekeeper updates itself on its next start.
+2. **Open the Storekeeper Session at the store machine** with the admin password. It is
+   held by that installation's Windows account, one at a time, and never expires from
+   disuse.
+3. **Watch Connected Clients.** Its Storekeeper Session column says `yes` for the store
+   machine. **Revoke Storekeeper** there ends the session if the machine is lost or
+   replaced; open another at the new one.
+
+## Mobile Notifier APK
+
+The Mobile Notifier is a sideloaded APK, not part of `AssetManager_Setup.exe` or of any
+`dist\<version>\` directory (ADR-0025). Its version is its own `versionName` in
+`android\app\build.gradle.kts`, and it is not one of the four `APP_VERSION` sources.
+
+1. **Build.** Needs JDK 17 and the Android SDK (`platforms;android-36`, build-tools). Set
+   the signing key in the environment of that shell only - the keystore comes out of the
+   team's password manager, and is never copied into the repo:
+   ```
+   $env:AM_KEYSTORE_PATH     = "E:\keys\assetnotifier.jks"
+   $env:AM_KEYSTORE_PASSWORD = Read-Host "Keystore password"
+   $env:AM_KEY_ALIAS         = "assetnotifier"
+   $env:AM_KEY_PASSWORD      = Read-Host "Key password"
+   .\tools\build-apk.ps1
+   ```
+   It runs the unit tests first and stops if one fails, then writes
+   `dist\AssetNotifier-mobile-<versionName>.apk` and prints the SHA-256.
+2. **Verify.** The script already runs `apksigner verify` and stops if it fails. To check
+   an APK you were handed, run it again from the SDK:
+   `<sdk>\build-tools\<version>\apksigner.bat verify --verbose AssetNotifier-mobile-<versionName>.apk`
+   and compare the SHA-256 with the one the build printed.
+3. **Hand out.** Give the APK directly to each Engineer (the Admin does; there is no Play
+   Store listing and no update channel). The phone must allow installing from that source.
+   An Engineer with an earlier build installs the new one over it only if it was signed
+   with the same key.
+4. **Keep the keystore.** Two copies: the password manager and an offline USB drive.
+   Android refuses to update an installed app with an APK signed by a different key, so a
+   lost keystore means every phone uninstalls and installs again. A throwaway keystore
+   made for a test build must never sign an APK that is handed out.
+
 Back to [CLAUDE.md](../../CLAUDE.md).

@@ -192,6 +192,40 @@ Assert "the rule name is AssetManagerClientAddress" `
     ($iis -match '\$ruleName = "AssetManagerClientAddress"') $true
 Assert "it is written under system.webServer/rewrite/rules" `
     ($iis -match "rewrite/rules/rule\[@name='\`$ruleName'\]") $true
+# And it carries a condition on {REMOTE_ADDR}. URL Rewrite caches a rule's
+# result by URL and by the variables its conditions read; a rule that reads
+# REMOTE_ADDR only in its action handed one caller's address to every later
+# caller of the same URL - on asset-server three machines were recorded at
+# one address. The condition filters nothing and is what puts the caller in
+# the cache key.
+Assert "the rule has a condition on {REMOTE_ADDR}, so its result is per caller" `
+    ($iis -match '\$rule/conditions"[\s\S]{0,120}?input = "\{REMOTE_ADDR\}"') $true
+
+
+# ---- package.ps1 ships the tracked server certificate ---------------------
+Head "package.ps1 ships the server certificate tracked in git"
+
+# The default was ssl_cert.pem in the repo root, a gitignored name every app
+# writes beside itself, so a build shipped whatever that one machine held - and
+# a stale dev certificate went into a 2.13.1 package. The default is now a
+# tracked file every build machine has, and it has to stay a certificate with
+# no key in it: it is copied into every server package.
+$pkgSrc = Get-Content (Join-Path $PSScriptRoot "package.ps1") -Raw
+Assert "CertPath defaults to tools\server-cert.pem" `
+    ($pkgSrc -match 'Resolve-Setting "CertPath"\s+\$CertPath\s+\(Join-Path \$Root "tools\\server-cert\.pem"\)') $true
+$trackedCert = Join-Path $PSScriptRoot "server-cert.pem"
+Assert "tools\server-cert.pem exists" (Test-Path $trackedCert) $true
+if (Test-Path $trackedCert) {
+    $pem = Get-Content $trackedCert -Raw
+    Assert "it holds a certificate" ($pem -match '-----BEGIN CERTIFICATE-----') $true
+    Assert "and no private key" ($pem -match 'PRIVATE KEY') $false
+    $parsed = $null
+    try {
+        $b64 = [regex]::Match($pem, '(?s)-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----').Groups[1].Value -replace '\s', ''
+        $parsed = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (, [Convert]::FromBase64String($b64))
+    } catch { }
+    Assert "and it parses as X.509" ($null -ne $parsed) $true
+}
 
 
 # ---- bind-cert.ps1 rebinds and does nothing else --------------------------

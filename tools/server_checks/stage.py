@@ -212,15 +212,16 @@ STAGE = tempfile.mkdtemp(prefix="server-checks_")
 #: nine windows #235 split out of server_gui.py after. One tuple rather than
 #: two lists: both staging sites below copy exactly this, and the second also
 #: takes every one of them out of sys.modules so a staged server binds its own.
-SERVER_SRC = ("server.py", "server_gui.py", "server_cert.py",
-              "register_assets.py", "register_transactions.py",
-              "register_engineers.py", "server_mail.py",
-              "server_sync.py", "server_clients.py",
-              "server_log.py", "server_archive.py",
-              "server_lookup.py", "server_iis.py",
-              "gui_assets.py", "gui_backup.py", "gui_clients.py",
-              "gui_log.py", "gui_mail.py", "gui_proposals.py",
-              "gui_records.py", "gui_settings.py", "gui_users.py")
+#: Since #145 it is read off the repo root by name - the three patterns
+#: tools/gate.py's server row matches - rather than written out, so a new
+#: server module is staged without anybody adding it here. The order is
+#: server.py first and the rest sorted: neither staging site depends on it
+#: (both copy every file, and stage_import pops every one before the import),
+#: and GUI_FILES below keeps server_gui.py first and the gui_*.py sorted.
+SERVER_SRC = ("server.py",) + tuple(sorted(
+    _n for _n in os.listdir(R)
+    if re.match(r"^(server\w*|register_\w+|gui_\w+)\.py$", _n)
+    and _n != "server.py"))
 
 for _name in SERVER_SRC + ("ui_kit.py",):
     shutil.copy2(os.path.join(R, _name), os.path.join(STAGE, _name))
@@ -819,6 +820,13 @@ def stage_import(name, cfg):
     # one holds the server_gui it was imported under, so a copy left in
     # sys.modules would leave this staged console drawing against the other
     # server.
+    # Since #319 the siblings also import each other directly (server_cert
+    # takes server_clients' readers, server_mobile register_engineers'
+    # `_member_row`, and so on) rather than being handed those names by
+    # server.py. Emptying every one of them out of sys.modules here, with the
+    # staged directory first on sys.path, is what makes those imports resolve
+    # to the staged copies rather than the repo's: a staged server gets staged
+    # siblings all the way down, not just the ones it names itself.
     _kept = {}
     for _m in SERVER_SRC:
         _m = _m[:-3]
@@ -896,6 +904,30 @@ def _owners_of(needle):
 
 
 # ── the Admin can correct a Pending Transaction ─────────────────────
+
+def SK():
+    """Headers carrying a Storekeeper Session, for a check that calls
+    `POST /transactions`, `/stats` or `/export`: since #303 the three refuse a
+    request with no token (ADR-0027). Written straight into the database
+    rather than through `POST /auth/session`, so it needs no admin password
+    and writes no `storekeeper_session.opened` a check might be counting.
+    """
+    token = M.server_mobile._issue(M.server_mobile.NO_MEMBER, "storekeeper",
+                                   client_id="STORE-1")
+    return {"Authorization": "Bearer %s" % token}
+
+
+def DS(name):
+    """Headers carrying a Desktop Session for the Engineer `name`, for a check
+    that calls `/pending`, `/confirm` or `/reject`: since #298 the three
+    refuse a request with no token (ADR-0026), and answer only for the
+    session Engineer. SK()'s shape and reason: written straight into the
+    database, so it needs no Own Password and writes no event.
+    """
+    row = M._member_row(name)
+    token = M.server_mobile._issue(row["id"], "desktop", client_id="DESK-1")
+    return {"Authorization": "Bearer %s" % token}
+
 
 def _admin():
     """Set the module's admin password to "admin"."""

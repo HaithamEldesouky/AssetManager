@@ -8,7 +8,7 @@ GUI's System Log window draws with (`_log_event_names`, `_log_rows`,
 `_log_entry`, `_log_client`, `_log_diff`), the clear behind the console's
 button (`_log_clear`), the batch a Client ships (`_record_log`), and the two
 retention bounds with the hourly job that applies them (`_log_trim`,
-`_log_retention_loop`).
+which `server.py`'s `_every` runs hourly since #320).
 
 Lifted out of `server.py` by #227 unchanged - the fourth of the six clusters
 046 (#220) named and left in it, behind `server_mail.py`, `server_sync.py`
@@ -30,6 +30,11 @@ handed `_log_event`, and `server_mail.bind()`, `server_sync.bind()` and
 `server_clients.bind()` further down are too. `server.py` imports the name
 back flat at the top of the file, so every one of those calls is handed this
 module's function object and there is exactly one log writer in the process.
+Since #319 only `server_gui.bind()` is handed it: the other modules import
+`_log_event` from here directly, which is the same one object. This module
+imports none of its siblings, so every one of those imports is cycle-free;
+`_notify_of` is the one sibling name that still comes over `bind()`, the
+bound direction of the `server_log`/`server_mail` pair.
 
 Headless-safe: nothing here draws, so `server.py` imports it at module
 level.
@@ -85,7 +90,8 @@ def bind(*, db_path, get_db, notify_of):
     Called from `server.py` **above** the block that binds `server_cert`, the
     three registers and `server_gui`, because every one of those calls is
     handed `_log_event` and a name handed over before it exists is this
-    pattern's one real failure mode. `get_db` is defined a long way above
+    pattern's one real failure mode. (Since #319 only `server_gui` is; the
+    rest import it, and nothing calls it before this `bind()` has run.) `get_db` is defined a long way above
     that point and `_notify_of` comes off `server_mail`'s flat import at the
     top of the file, so there is nothing below it this call needs.
 
@@ -244,6 +250,24 @@ EVENT_SENTENCES = {
     "member.password_changed":    "replaced their own password",
     "members.name_collision":     "started with two Engineers whose names "
                                   "differ only in case",
+    # The Mobile Notifier
+    "mobile.login":               "signed in on a phone",
+    "mobile.login_failed":        "was refused a phone sign-in - the "
+                                  "password was wrong",
+    "mobile.locked":              "was locked out of phone and desktop "
+                                  "logon after five wrong passwords",
+    "mobile.logout":              "signed out on a phone",
+    "mobile.revoked":             "ended an Engineer's Mobile and Desktop "
+                                  "Sessions",
+    # The desktop Notifier's logon
+    "desktop.login":              "logged on at a desktop Notifier",
+    "desktop.login_failed":       "was refused a desktop logon - the "
+                                  "password was wrong",
+    "desktop.logout":             "logged off at a desktop Notifier",
+    # The Storekeeper Session
+    "storekeeper_session.opened": "opened the Storekeeper Session at a "
+                                  "store machine",
+    "storekeeper_session.revoked": "revoked the Storekeeper Session",
     # The network, remotely
     "remote.action":              "opened a remote endpoint with a delegated "
                                   "credential",
@@ -333,8 +357,8 @@ EVENT_SENTENCES = {
     "transaction.submitted":      "got one Transaction to the server",
     "transaction.refused":        "had a Transaction turned down by the "
                                   "server",
-    "transaction.buffered":       "could not reach the server, so the "
-                                  "movement is waiting to be flushed",
+    "transaction.buffered":       "could not get a Transaction taken yet, so "
+                                  "the movement is waiting to be flushed",
     "asset.propose_refused":      "had a proposal refused by the server",
     "asset.propose_failed":       "could not ask about a proposal at all - "
                                   "nothing was queued",
@@ -757,13 +781,3 @@ def _log_trim(now=None):
         return max(gone, 0)
     except Exception:
         return 0
-
-
-def _log_retention_loop():
-    """Background job: apply the System Log's retention hourly."""
-    while True:
-        try:
-            _log_trim()
-        except Exception:
-            pass
-        time.sleep(3600)  # re-check hourly

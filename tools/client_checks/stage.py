@@ -200,6 +200,29 @@ def head(msg):
 
 # -- staging ------------------------------------------------------------------
 
+def _installed_modules():
+    """Every file installer.py's SOURCE_FILES ships, both apps, first seen first.
+
+    Parsed rather than imported (#145): installer.py is an app with a window of
+    its own, and this only wants the one literal.
+    """
+    tree = ast.parse(io.open(os.path.join(R, "installer.py"),
+                             encoding="utf-8").read())
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "SOURCE_FILES"
+                        for t in node.targets)):
+            names = []
+            for files in ast.literal_eval(node.value).values():
+                for n in files:
+                    if n not in names:
+                        names.append(n)
+            return tuple(names)
+    raise SystemExit("installer.py: no SOURCE_FILES to read the modules from")
+
+
+_INSTALLED = _installed_modules()
+
 STAGE = tempfile.mkdtemp(prefix="client-checks_")
 # client_update.py comes along because both clients import it at module
 # scope. It imports nothing of ours itself - `common` is imported inside
@@ -216,11 +239,12 @@ STAGE = tempfile.mkdtemp(prefix="client-checks_")
 # window the size groups measure as they did when it sat in that app's file.
 # storekeeper_bulk.py is the same again (#236), for the Bulk submit window,
 # and storekeeper_propose.py (#237), for the Propose and Import dialogs.
-for _name in APPS + ("common.py", "ui_kit.py",
-                     "client_update.py",
-                     "applaunch.py", "notifier_pending.py",
-                     "notifier_remote.py", "storekeeper_export.py",
-                     "storekeeper_bulk.py", "storekeeper_propose.py"):
+# Since #145 that list is every .py installer.py's SOURCE_FILES ships rather
+# than a copy of it written here - the same nine files, and a new module of
+# either app staged by being installed. The .pyw launchers stay out: no check
+# runs one.
+for _name in APPS + tuple(_n for _n in _INSTALLED
+                          if _n.endswith(".py") and _n not in APPS):
     shutil.copy2(os.path.join(R, _name), os.path.join(STAGE, _name))
 # The Notifier reads current_user out of this at import-time module scope, and
 # writing one here is also what keeps the apps off the developer's own copy.
@@ -291,8 +315,18 @@ _ui_kit.fit = _recording_fit
 # about less and less. APPS itself is unchanged, because it is the list of
 # things with an entry point and a window to build, and neither of those two
 # has either.
-SRC_FILES = APPS + ("notifier_remote.py", "storekeeper_export.py",
-                    "storekeeper_bulk.py", "storekeeper_propose.py")
+#
+# Since #145 the rest is read out of installer.py's SOURCE_FILES rather than
+# written here: every .py an install carries that is not a launcher, applaunch.py,
+# common.py, ui_kit.py or client_update.py - the five this tuple leaves out on
+# purpose, none of them a window of one app. It brought
+# notifier_pending.py in, which the hand-written tuple had missed; that module
+# imports no tkinter, so the sweeps read it and find nothing to object to.
+SRC_FILES = APPS + tuple(
+    _n for _n in _INSTALLED
+    if _n.endswith(".py") and _n not in APPS
+    and _n not in ("applaunch.py", "common.py", "ui_kit.py",
+                   "client_update.py"))
 SRC = {}
 for _name in SRC_FILES:
     SRC[_name] = io.open(os.path.join(R, _name),

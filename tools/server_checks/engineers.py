@@ -10,7 +10,7 @@ import io
 import os
 import sqlite3
 
-from server_checks.stage import (M, R, SRC_ENG_ALL, _add_client, _blank_lookup,
+from server_checks.stage import (DS, SK, M, R, SRC_ENG_ALL, _add_client, _blank_lookup,
                                  _log_rows, add_txn, bad, eq, fresh_db, head,
                                  ok, stage_name, stored_form, txn,
                                  write_server_cfg)
@@ -92,10 +92,12 @@ def check_an_engineer_name_is_matched_without_case():
     # A row written before any of this, carrying whatever case was typed then.
     tid = add_txn(db, team_member="ALICE CARTER", asset_number="CS-1")
     eq("/pending finds an older row under another spelling",
-       [t["id"] for t in c.get("/pending/Alice Carter").get_json()], [tid])
+       [t["id"] for t in c.get("/pending/Alice Carter",
+                 headers=DS("Alice Carter")).get_json()], [tid])
     eq("  and so does the history filter",
        [t["id"] for t in
-        c.get("/transactions?member=alice%20carter").get_json()], [tid])
+        c.get("/transactions?member=alice%20carter",
+                 headers=SK()).get_json()], [tid])
 
     # Auto-approve is read off the row, so it has to be found the same way.
     # The sheet is emptied first, so rule 6 does not refuse a made-up
@@ -103,7 +105,7 @@ def check_an_engineer_name_is_matched_without_case():
     _blank_lookup()
     c.post("/members", json={"password": "admin", "name": "Brian Dawson",
                              "auto_approve": 1})
-    r = c.post("/transactions", json={"team_member": "brian dawson",
+    r = c.post("/transactions", headers=SK(), json={"team_member": "brian DAWSON",
                                       "direction": "Out Store",
                                       "asset_number": "CS-2"})
     new_id = r.get_json()["id"]
@@ -112,11 +114,15 @@ def check_an_engineer_name_is_matched_without_case():
     eq("  and the row records their own spelling, not the caller's",
        txn(db, new_id)["team_member"], "Brian Dawson")
 
-    r = c.post("/transactions", json={"team_member": "Nobody At All",
+    r = c.post("/transactions", headers=SK(), json={"team_member": "Nobody At All",
                                       "direction": "Out Store",
                                       "asset_number": "CS-3"})
-    eq("a name no Engineer holds is written as it was sent",
-       txn(db, r.get_json()["id"])["team_member"], "Nobody At All")
+    # Refused since #307: no Notifier polls for a name nobody holds, so the row
+    # would never be answered.
+    eq("a name no Engineer holds is refused",
+       (r.status_code, r.get_json().get("code")), (400, "bad_member"))
+    eq("  and the refusal names the name sent",
+       "Nobody At All" in (r.get_json().get("error") or ""), True)
 
 
 def check_init_db_gives_the_name_its_collation():
@@ -667,9 +673,9 @@ def check_a_renamed_engineers_notifier_is_not_deaf():
     M._rename_member(mid, "Carol Everett", "admin")
 
     eq("/pending answers under the new name",
-       [t["id"] for t in c.get("/pending/Carol Everett").get_json()], [tid])
+       [t["id"] for t in c.get("/pending/Carol Everett", headers=DS("Carol Everett")).get_json()], [tid])
     eq("  and under the name the Notifier still holds",
-       [t["id"] for t in c.get("/pending/Carol Evans").get_json()], [tid])
+       [t["id"] for t in c.get("/pending/Carol Evans", headers=DS("Carol Everett")).get_json()], [tid])
     eq("a name nobody has renamed resolves to nothing",
        M._former_member_name("Brian Dawson"), "")
     eq("  and neither does a name that is still somebody's",
@@ -705,7 +711,7 @@ def check_a_renamed_engineers_notifier_is_not_deaf():
     c.post("/members", json={"password": "admin", "name": "Brian Dawson",
                              "auto_approve": 0})
     brian = [m["id"] for m in c.get("/members").get_json()
-             if m["name"] == "Brian Dawson"][0]
+           if m["name"] == "Brian Dawson"][0]
     r = c.post("/clients/checkin", json={"client_id": "cid-foreign",
                                          "app": "Notifier",
                                          "member": "Brian Dawson",

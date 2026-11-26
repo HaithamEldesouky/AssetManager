@@ -1756,12 +1756,15 @@ def check_the_certificate_fingerprint_is_shown():
     # caller behalf is the one that moved, and it moved because the caller
     # here is an Admin holding a credential rather than anybody who can reach
     # the port: that route is never open. A certificate, never the key.
-    eq("only Server Settings, the exporter, the push, the cutover and the "
-       "registry read it",
+    # #287 adds `engineer_card`, inside Manage Users: it reads the staged
+    # fingerprint to mark which Mobile Sessions would break at a cutover.
+    # Still no endpoint, and a certificate, never the key.
+    eq("only Server Settings, the exporter, the push, the cutover, the "
+       "registry and a Mobile Session's card read read it",
        sorted(callers),
        ["_cut_over_cert", "_export_public_cert", "_push_next_cert",
         "_stage_new_cert", "cut_over", "do_install", "do_remove",
-        "generate_cert", "list_clients", "load_rows",
+        "engineer_card", "generate_cert", "list_clients", "load_rows",
         "push_cert",
         "server_settings", "show_staged"])
 
